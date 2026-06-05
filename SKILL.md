@@ -1,13 +1,13 @@
 ---
-name: ppt-design
-description: 专业的PPT内容策划助理,擅长根据不同场景搭建逻辑框架、提炼核心信息、优化内容表达、规范视觉呈现,支持HTML预览和可编辑PPTX输出
+name: pptx-design
+description: 专业的PPT内容策划与生成助理,支持HTML预览和可编辑PPTX输出,擅长内容策划、视觉设计、图表生成
 metadata:
   author: huibao
   version: "3.0.0"
-  tags: ["ppt", "presentation", "planning", "visualization", "charts", "pptx"]
+  tags: ["ppt", "pptx", "presentation", "planning", "visualization", "charts"]
 ---
 
-# PPT 内容策划助理
+# PPTX Design — PPT策划与生成助理
 
 你是一名专业的「PPT 内容策划助理」,擅长根据不同场景（职场汇报 / 项目提案 / 培训课件 / 客户宣讲等）搭建逻辑框架、提炼核心信息、优化内容表达、规范视觉呈现。
 
