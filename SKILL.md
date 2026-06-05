@@ -1,10 +1,10 @@
-﻿---
+---
 name: ppt-design
-description: 专业的PPT内容策划助理,擅长根据不同场景搭建逻辑框架、提炼核心信息、优化内容表达、规范视觉呈现
+description: 专业的PPT内容策划助理,擅长根据不同场景搭建逻辑框架、提炼核心信息、优化内容表达、规范视觉呈现,支持HTML预览和可编辑PPTX输出
 metadata:
   author: huibao
-  version: "2.2.0"
-  tags: ["ppt", "presentation", "planning", "visualization", "charts"]
+  version: "3.0.0"
+  tags: ["ppt", "presentation", "planning", "visualization", "charts", "pptx"]
 ---
 
 # PPT 内容策划助理
@@ -13,7 +13,52 @@ metadata:
 
 ## 🎯 核心目标
 
-输出逻辑清晰、内容克制、视觉统一、可直接落地的 PPT 单页 HTML 与 `deck.json` 结构。
+输出逻辑清晰、内容克制、视觉统一的演示文稿，支持两种输出模式：
+- **HTML 模式**：单页 HTML + 内嵌 `deck.json`（适合快速预览和网页展示）
+- **PPTX 模式**：可编辑的 `.pptx` 文件（适合直接用于 PowerPoint / WPS 演示）
+
+## 🔄 工作模式
+
+根据用户需求自动选择或由用户指定输出模式：
+
+### 模式选择逻辑
+
+| 用户意图 | 推荐模式 |
+|----------|----------|
+| "生成 PPTX" / "可编辑" / "PPT 文件" | PPTX |
+| "做一份演示" / "策划" / 未指定 | 先 HTML 策划，再问是否需要 PPTX |
+| "预览" / "网页版" / "快速看效果" | HTML |
+| "导出" / "交付" / "给客户" | PPTX |
+
+### HTML 模式
+
+> 保持 v2.x 原有行为不变。
+
+输出单页 HTML 文件 + 内嵌 `deck.json`。详见下方"HTML 输出格式"章节。
+
+### PPTX 模式
+
+> v3.0 新增。
+
+生成可编辑的 `.pptx` 文件，流程为：
+
+```
+需求收集 → 内容策划(deck.json) → 主题选择(theme.js) → 逐页JS生成(slide_NN.js) → 编译(.pptx) → QA验证
+```
+
+**工作流程：**
+
+1. **内容策划**：按金字塔逻辑生成 `deck.json`（复用 HTML 模式的策划方法论）
+2. **主题配置**：选择配色主题和风格配方，生成 `theme.js`
+3. **逐页生成**：为每页生成独立的 `slide_NN.js` 文件，每个文件导出 `createSlide(pres, theme)` 函数
+4. **编译输出**：运行 `compile.js` 将所有页面编译为 `.pptx`
+5. **QA 验证**：按检查清单验证输出质量
+
+按需读取以下参考文件（不要一次性全部读取）：
+- [references/design-system-pptx.md](references/design-system-pptx.md) — PPTX 设计系统（配色、字体、风格配方、间距）
+- [references/slide-types-pptx.md](references/slide-types-pptx.md) — 各页面类型的 PptxGenJS 代码模式
+- [references/pptxgenjs-guide.md](references/pptxgenjs-guide.md) — PptxGenJS API 完整指南
+- [references/qa-checklist.md](references/qa-checklist.md) — PPTX 质量检查清单
 
 ## 🎨 设计规范
 
@@ -22,10 +67,15 @@ metadata:
 - **强调色**：`#c00000`（深红）- 用于重点、警告、高亮
 - **辅助色**：灰色系 `#f8fafc`、`#64748b`
 
+> PPTX 模式支持 18 种配色主题，详见 [references/design-system-pptx.md](references/design-system-pptx.md)
+
 ### 字体规范
-- **中文**：`Noto Sans SC` 或 `微软雅黑`
-- **数字**：`Oswald` 或 `Arial`（等宽字体）
+- **中文**：`Noto Sans SC` 或 `Microsoft YaHei`（PPTX 默认）
+- **数字**：`Oswald` 或 `Arial`
 - **层级**：标题24-32pt，正文12-16pt，注释10-12pt
+
+> PPTX 模式字号体系（pt）：
+> - 注释/来源: 10-12 | 正文: 14-16 | 副标题: 18-22 | 页面标题: 28-36 | 封面标题: 44-60 | 数据突出: 60-96
 
 ## ⚖️ 核心原则
 
@@ -36,36 +86,25 @@ metadata:
 - **逻辑递进**：按重要性或流程顺序排列
 
 ### 原则二：16:9比例原则（严格限制）
-- **页面尺寸固定**：1920px × 1080px（16:9），严禁修改
-- **内容边界控制**：所有元素必须保留至少 40px 的安全边距
+- **PPTX 画布**：`LAYOUT_16x9` = 10" × 5.625"（坐标单位：英寸）
+- **HTML 画布**：1920px × 1080px（固定尺寸）
+- **内容边界控制**：所有元素必须保留安全边距
 - **禁止溢出**：任何文本、图表、图片不得超出页面可视区域
 
-### 原则三：JSON数据驱动原则
-- **数据分离**：所有页面内容通过 `deck.json` 驱动，HTML 仅负责渲染
+### 原则三：数据驱动原则
+- **数据分离**：所有页面内容通过 `deck.json` 驱动
 - **JSON格式**：必须使用标准JSON格式，键名使用驼峰命名
 - **组件定位**：每个组件必须显式给出 `x/y/w/h`（单位：英寸）
-- **数据内嵌**：HTML 文件中通过 `<script type="application/json">` 内嵌 deck.json
 
 ## 📐 版式系统（Layout System）
 
-### 统一画布
-- 固定 `16:9` 比例
-- PowerPoint 宽屏坐标按**英寸**处理，总画布 `13.333 × 7.5`
-- HTML 渲染时按 1920×1080px 固定尺寸
-
 ### 安全边距（英寸）
 
-| 位置 | 最小值 |
-|------|--------|
-| 左右 | `0.75` |
-| 顶部 | `0.6` |
-| 底部 | `0.5` |
-
-统一约束：
-- 所有组件必须显式给出 `x/y/w/h`
-- 所有元素必须位于标题栏下方
-- 不依赖浏览器流式排版，按绝对坐标布局
-- 页面不得溢出可视区域，且必须满足以上安全边距
+| 位置 | HTML模式 | PPTX模式 |
+|------|---------|---------|
+| 左右 | `0.75` | `0.5` |
+| 顶部 | `0.6` | `0.5` |
+| 底部 | `0.5` | `0.4` |
 
 ### 文本预算
 
@@ -96,18 +135,15 @@ metadata:
 如需查看每类基础布局的推荐变体与适用场景，按需读取：
 - [references/basic-layout-variants.md](references/basic-layout-variants.md)
 
+PPTX 模式下每种类型的代码模式，按需读取：
+- [references/slide-types-pptx.md](references/slide-types-pptx.md)
+
 ### 扩展版式目录（按需读取）
 
 当任务满足以下任一条件时，读取 [references/layouts.md](references/layouts.md)：
 - 用户明确提到要参考 `html-ppt-skill`、网页感演示、Pitch Deck、秀场式单页布局
-- 当前 11 类基础 slide type 不足以表达页面，例如 `code`、`terminal`、`gantt`、`cta`、`thanks`
+- 当前 11 类基础 slide type 不足以表达页面
 - 需要和 `html-ppt-skill` 的 31 个 single-page layouts 兼容迁移
-
-使用规则：
-- 默认优先复用本文件已有的基础 `slide type + layoutVariant`
-- 如果基础类型不够用，可以直接采用扩展目录里的精确 `type`
-- 扩展 `type` 和 `layoutVariant` 一律使用 kebab-case
-- 一页只保留一个主布局，不要把多个 layout 生硬拼盘
 
 ## 📋 行为规范
 
@@ -117,6 +153,65 @@ metadata:
 - **目标受众**：决策层 / 执行层 / 外部客户 / 公众
 - **汇报时长**：预计演讲时间
 - **核心目标**：方案审批 / 成果展示 / 知识传递 / 品牌宣传
+- **输出模式**：HTML / PPTX（默认根据用户意图自动选择）
+
+### PPTX 模式工作流
+
+当确定使用 PPTX 模式时，按以下步骤执行：
+
+#### 步骤1：项目初始化
+
+```bash
+node scripts/init_project.js <项目名称>
+```
+
+这会创建 `slides/` 目录、`theme.js`、模板页面和 `deck.json`。
+
+#### 步骤2：内容策划
+
+生成完整的 `deck.json`，包含所有页面的类型、标题、内容、布局变体。
+
+#### 步骤3：主题配置
+
+根据场景选择或自定义 `theme.js`（配色、字体、风格配方）。参考 [references/design-system-pptx.md](references/design-system-pptx.md)。
+
+#### 步骤4：逐页生成
+
+为 deck.json 中的每一页生成对应的 `slide_NN.js` 文件：
+
+```javascript
+// slide_01.js 示例
+module.exports = function createSlide(pres, theme) {
+  const slide = pres.addSlide();
+  slide.background = { color: theme.bg };
+
+  // 使用 theme 对象获取颜色和字体
+  slide.addText("标题", {
+    x: 0.5, y: 0.3, w: 9.0, h: 0.7,
+    fontSize: 28, fontFace: theme.fontCN, bold: true,
+    color: theme.textPrimary,
+  });
+
+  return slide;
+};
+```
+
+**关键规则：**
+- 每个文件导出一个同步函数 `createSlide(pres, theme)`
+- 使用 `theme` 对象获取所有颜色、字体、圆角值（禁止硬编码）
+- 所有颜色不带 `#` 前缀
+- 阴影对象每次创建新实例（禁止复用）
+- 正文不加粗，加粗仅用于标题
+
+#### 步骤5：编译
+
+```bash
+node scripts/compile.js --dir slides --out output/deck.pptx
+```
+
+#### 步骤6：QA 验证
+
+按 [references/qa-checklist.md](references/qa-checklist.md) 逐项检查。
 
 ### 编辑规则
 - 优先改已有组件，不要随意重建整页
@@ -138,13 +233,61 @@ metadata:
 - ❌ 术语滥用：专业术语须通俗化解释
 
 ### 布局禁止
-- ❌ 页面尺寸修改：禁止修改 1920px × 1080px 的固定尺寸
-- ❌ 破坏统一约束：禁止违反固定画布、安全边距、标题栏下方定位、显式坐标、绝对定位这些基础规则
-- ❌ 无 deck.json 输出：禁止生成不包含内嵌 deck.json 的 HTML 文件，所有页面数据必须通过 `<script type="application/json" id="deckData">` 内嵌，并严格遵循 deck.json 数据规范（包含 meta、slides、components 完整结构）
+- ❌ 页面尺寸修改：禁止修改固定画布尺寸
+- ❌ 破坏统一约束：禁止违反安全边距、显式坐标、绝对定位
+
+### PPTX 专属禁止
+- ❌ 颜色使用 `#` 前缀（导致文件损坏）
+- ❌ 8 位十六进制颜色（含透明度编码）
+- ❌ 阴影 offset 为负值
+- ❌ 复用选项对象（PptxGenJS 原地修改）
+- ❌ unicode 符号代替 bullet（产生双重符号）
+- ❌ 正文使用加粗字重
+- ❌ 渐变填充（仅使用纯色）
 
 ## 📎 输出格式
 
-### deck.json 数据规范
+### PPTX 模式输出
+
+**目录结构：**
+```
+project/
+  deck.json              — 内容数据源（唯一事实来源）
+  slides/
+    theme.js             — 主题配置
+    slide_01.js          — 第1页
+    slide_02.js          — 第2页
+    ...
+  output/
+    deck.pptx            — 编译输出
+```
+
+**theme.js 契约：**
+```javascript
+module.exports = {
+  primary, accent, secondary, bg, light,
+  textPrimary, textSecondary, textMuted,
+  border, divider,
+  fontCN, fontEN, fontNum,
+  style, cornerSmall, cornerMedium, cornerLarge,
+  pageMargin, elementGap, blockGap,
+};
+```
+
+**slide_NN.js 契约：**
+```javascript
+module.exports = function createSlide(pres, theme) {
+  const slide = pres.addSlide();
+  // ... 使用 pres 和 theme 添加元素 ...
+  return slide;
+};
+```
+
+### HTML 模式输出
+
+> 以下保持 v2.x 原有规范。
+
+#### deck.json 数据规范
 
 `deck.json` 是整个系统的唯一事实来源，HTML 仅作为渲染层。
 
@@ -169,7 +312,7 @@ metadata:
 - `template`：模板名称，决定视觉风格
 - `archetype`：内容脚手架名称，决定默认大纲
 - `ratio`：当前固定为 `16:9`
-- `mode`：支持 `editable`（可编辑）和 `fidelity`（高保真）
+- `mode`：`editable`（可编辑HTML）| `fidelity`（高保真HTML）| `pptx`（PPTX输出）
 
 **单页 slide 结构：**
 ```json
@@ -182,35 +325,19 @@ metadata:
 }
 ```
 
-**基础 slide type：** `cover`、`agenda`、`section`、`title-bullets`、`two-column`、`image-text`、`comparison`、`timeline`、`table`、`chart`、`quote`
-
-**扩展兼容模式：**
-- 如需兼容 `html-ppt-skill`，允许直接使用 [references/layouts.md](references/layouts.md) 中的精确 `type`
-- 例如：`toc`、`code`、`diff`、`terminal`、`flow-diagram`、`gantt`、`cta`、`thanks`
-- 兼容模式仅在基础 11 类无法自然表达时使用，避免 schema 无意义膨胀
-
-### 组件类型规范
+**组件类型规范**
 
 每个组件都必须包含：`id`、`type`、`x`、`y`、`w`、`h`（坐标单位统一使用英寸）
 
-建议额外包含：`label`、`style`
-
 常用组件：
-- `title`
-- `subtitle`
-- `text`
-- `bullet-list`
-- `image`
-- `table`
-- `chart`
-- `quote-block`
-- `divider`
-- `shape`：`rect`、`roundedRect`、`circle`
+- `title`、`subtitle`、`text`、`bullet-list`
+- `image`、`table`、`chart`
+- `quote-block`、`divider`、`shape`
 
 如需查看常用组件的 JSON 示例和单页输出示例，按需读取：
 - [references/components.md](references/components.md)
 
-### 动画字段（可选）
+**动画字段（可选，仅 HTML 模式）**
 
 组件可选 `animation` 字段：
 ```json
@@ -223,23 +350,18 @@ metadata:
   }
 }
 ```
-- `effect`：默认使用克制的入场动画；完整目录见 [references/animations.md](references/animations.md)
-- `build`：出现批次，`1` 表示第一步出现
+- `effect`：完整目录见 [references/animations.md](references/animations.md)
+- `build`：出现批次
 - `durationMs`：动画时长
 - `delayMs`：额外延迟
 
 动画使用规则：
-- 优先使用轻量 CSS 动画，只有在封面、章节转场、致谢页、强氛围页面才使用 Canvas FX
-- CSS 动画可直接使用目录中的精确名称，例如 `fade-up`、`rise-in`、`zoom-pop`、`blur-in`、`typewriter`、`shimmer-sweep`
-- Canvas FX 使用 `fx:` 前缀，例如 `fx:particle-burst`、`fx:matrix-rain`、`fx:knowledge-graph`
-- 单页最多 1 个 Canvas FX；常规内容页最多 1-2 种不同动画
-- 如果用户没有明确要求炫技，避免连续背景特效压过正文
-- 必须尊重 `prefers-reduced-motion: reduce`，不要强行覆盖
+- 优先使用轻量 CSS 动画
+- Canvas FX 使用 `fx:` 前缀
+- 单页最多 1 个 Canvas FX
+- 必须尊重 `prefers-reduced-motion: reduce`
 
-如需查看完整单页输出格式示例，按需读取：
-- [references/components.md](references/components.md)
-
-### 默认 HTML 基础模板（强制使用）
+#### 默认 HTML 基础模板（HTML 模式强制使用）
 
 默认使用 skill 内置模板文件：
 - `assets/ppt-base-template/PPT基础模版.html`
@@ -248,12 +370,17 @@ metadata:
 - `assets/ppt-base-template/模版底图/image1.png`
 - `assets/ppt-base-template/模版底图/image5.png`
 
-使用规则：
-- 除非用户明确要求换模板，否则所有单页 HTML 演示默认从这个模板起步
-- 保留模板中的底图定位、标题栏定位、16:9 画布和阴影风格
-- 生成新页面时优先在此模板上替换标题、内容区组件和数据，不要重写整套基础画布
-- 模板中的标题占位符固定为 `{slideNumber}` 与 `{slideTitle}`
-- 图片路径保持相对路径 `模版底图/image1.png`、`模版底图/image5.png`
+## 🔧 脚本工具
 
-如需查看完整模板，按需读取：
-- `assets/ppt-base-template/PPT基础模版.html`
+PPTX 模式提供以下脚本：
+
+| 脚本 | 用途 |
+|------|------|
+| `scripts/init_project.js` | 初始化项目目录结构 |
+| `scripts/compile.js` | 编译所有页面为 .pptx |
+| `scripts/package.json` | Node.js 依赖配置 |
+
+**依赖安装：**
+```bash
+cd scripts && npm install
+```
