@@ -199,6 +199,8 @@ function parseArgs() {
       opts.keepAssets = true;
     } else if (key === "--no-validate") {
       opts.validate = false;
+    } else {
+      throw new Error(`Unknown argument: ${key}`);
     }
   }
 
@@ -650,6 +652,14 @@ async function analyzeSlide(page, index, opts) {
       const colWidths = firstRowCells.map(cell => rectFor(cell).width);
       const rowHeights = rows.map(row => rectFor(row).height);
 
+      function dominantTextElement(cell) {
+        const cellText = textValue(cell);
+        if (!cellText) return null;
+        const candidates = Array.from(cell.querySelectorAll("*"))
+          .filter(el => visible(el) && hasText(el));
+        return candidates.find(el => textValue(el) === cellText) || null;
+      }
+
       return {
         index: tableIndex,
         rect: tableRect,
@@ -663,6 +673,7 @@ async function analyzeSlide(page, index, opts) {
             colSpan: cell.colSpan || 1,
             rowSpan: cell.rowSpan || 1,
             style: styleFor(cell),
+            textStyle: styleFor(dominantTextElement(cell) || cell),
           })),
         })),
       };
@@ -1024,16 +1035,17 @@ async function validatePptx(outputPath, expected) {
 }
 
 function tableCellOptions(cell, slideRect) {
-  const fontSize = clamp(pxToPt(cell.style.fontSize, slideRect), 4, 40);
-  const weight = String(cell.style.fontWeight || "");
+  const textStyle = cell.textStyle || cell.style;
+  const fontSize = clamp(pxToPt(textStyle.fontSize, slideRect), 4, 40);
+  const weight = String(textStyle.fontWeight || "");
   const numericWeight = Number(weight);
   const options = {
     margin: 0.03,
     fontSize,
-    fontFace: firstFontFamily(cell.style.fontFamily),
-    color: normalizeColor(cell.style.color),
+    fontFace: firstFontFamily(textStyle.fontFamily),
+    color: normalizeColor(textStyle.color),
     bold: cell.isHeader || (Number.isFinite(numericWeight) ? numericWeight >= 600 : /bold/i.test(weight)),
-    italic: cell.style.fontStyle === "italic" || cell.style.fontStyle === "oblique",
+    italic: textStyle.fontStyle === "italic" || textStyle.fontStyle === "oblique",
     align: mapAlign(cell.style.textAlign),
     valign: mapValign(cell.style.verticalAlign),
   };
