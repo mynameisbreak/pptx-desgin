@@ -99,8 +99,8 @@ Options:
   --snapshot-selector <css>   Module/div screenshot selector.
   --background-selector <css> Optional background-only screenshot selector.
   --text-selector <css>       Editable text selector.
-  --width <px>                Browser viewport width. Default: 1600
-  --height <px>               Browser viewport height. Default: 900
+  --width <px>                Browser viewport width. Default: 960
+  --height <px>               Browser viewport height. Default: 540
   --settle <ms>               Wait after loading. Default: 300
   --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
   --template-pptx <path>      Match output slide size to an existing PPTX.
@@ -125,8 +125,8 @@ function parseArgs() {
     snapshotSelector: DEFAULT_SNAPSHOT_SELECTOR,
     backgroundSelector: DEFAULT_BACKGROUND_SELECTOR,
     textSelector: DEFAULT_TEXT_SELECTOR,
-    width: 1600,
-    height: 900,
+    width: 960,
+    height: 540,
     settleMs: 300,
     browserChannel: "",
     templatePptx: "",
@@ -213,8 +213,8 @@ function parseArgs() {
     usage();
     throw new Error("Missing required --html argument.");
   }
-  if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 1600;
-  if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 900;
+  if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 960;
+  if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 540;
   if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 300;
   if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
   if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;
@@ -359,6 +359,14 @@ function pxToPt(px, slideRect) {
   const scale = slideScale(slideRect);
   const inches = px * ((scale.x + scale.y) / 2);
   return inches * 72;
+}
+
+function cssPxToPtAt96Dpi(px) {
+  return px * 0.75;
+}
+
+function textFontSizePt(style, slideRect, fontScale = 1) {
+  return pxToPt(style.fontSize, slideRect) * fontScale;
 }
 
 function lineHeightToPt(lineHeight, fontSizePx, slideRect) {
@@ -908,7 +916,7 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
 }
 
 function textOptionStyle(style, slideRect, fontScale) {
-  const fontSize = clamp(pxToPt(style.fontSize, slideRect) * fontScale, 4, 96);
+  const fontSize = clamp(textFontSizePt(style, slideRect, fontScale), 4, 96);
   const weight = String(style.fontWeight || "");
   const numericWeight = Number(weight);
   const opacity = Number.isFinite(style.opacity) ? style.opacity : 1;
@@ -1061,9 +1069,9 @@ async function validatePptx(outputPath, expected) {
   return { slideCount: slideFiles.length, textCount, tableCount, noAutofitCount };
 }
 
-function tableCellOptions(cell, slideRect) {
+function tableCellOptions(cell, slideRect, fontScale = 1) {
   const textStyle = cell.textStyle || cell.style;
-  const fontSize = clamp(pxToPt(textStyle.fontSize, slideRect), 4, 40);
+  const fontSize = clamp(textFontSizePt(textStyle, slideRect, fontScale), 4, 40);
   const weight = String(textStyle.fontWeight || "");
   const numericWeight = Number(weight);
   const options = {
@@ -1086,13 +1094,13 @@ function tableCellOptions(cell, slideRect) {
   return options;
 }
 
-function addNativeTable(slide, table, slideRect) {
+function addNativeTable(slide, table, slideRect, opts) {
   const rect = toPptRect(table.rect, slideRect);
   if (!pptRectIsUsable(rect) || table.rows.length === 0) return;
 
   const rows = table.rows.map(row => row.cells.map(cell => ({
     text: cell.text,
-    options: tableCellOptions(cell, slideRect),
+    options: tableCellOptions(cell, slideRect, opts.fontScale),
   })));
   const colW = table.colWidths.map(width => width * (SLIDE_W_IN / slideRect.width));
   const totalColW = colW.reduce((sum, width) => sum + width, 0);
@@ -1116,6 +1124,41 @@ function addNativeTable(slide, table, slideRect) {
   });
 }
 
+function updateFontStats(stats, fontSizePt) {
+  if (!Number.isFinite(fontSizePt)) return;
+  stats.count += 1;
+  stats.min = Math.min(stats.min, fontSizePt);
+  stats.max = Math.max(stats.max, fontSizePt);
+  if (fontSizePt < 10) stats.below10 += 1;
+  if (fontSizePt < 12) stats.below12 += 1;
+}
+
+function collectFontStats(analysis, opts) {
+  const stats = {
+    count: 0,
+    min: Infinity,
+    max: 0,
+    below10: 0,
+    below12: 0,
+    slideWidthPx: analysis.slideRect.width,
+    slideHeightPx: analysis.slideRect.height,
+    css20PxPt: textFontSizePt({ fontSize: 20 }, analysis.slideRect, opts.fontScale),
+    css20PxPtAt96Dpi: cssPxToPtAt96Dpi(20) * opts.fontScale,
+  };
+
+  analysis.texts.forEach(item => updateFontStats(stats, textFontSizePt(item.style, analysis.slideRect, opts.fontScale)));
+  analysis.tables.forEach(table => {
+    table.rows.forEach(row => {
+      row.cells.forEach(cell => {
+        const textStyle = cell.textStyle || cell.style;
+        updateFontStats(stats, textFontSizePt(textStyle, analysis.slideRect, opts.fontScale));
+      });
+    });
+  });
+
+  return stats;
+}
+
 async function convert() {
   const opts = parseArgs();
   const { chromium } = requirePlaywright();
@@ -1131,6 +1174,11 @@ async function convert() {
     textCount: 0,
     editableText: opts.editableText,
     nativeTables: opts.nativeTables,
+    fontCount: 0,
+    minFontPt: Infinity,
+    maxFontPt: 0,
+    fontsBelow10: 0,
+    fontsBelow12: 0,
   };
 
   console.log("HTML to PPTX converter");
@@ -1171,10 +1219,16 @@ async function convert() {
 
     for (let i = 0; i < slideCount; i++) {
       const analysis = await analyzeSlide(page, i, opts);
+      const fontStats = collectFontStats(analysis, opts);
       const images = await captureSlideImages(page, i, analysis, assetsDir, opts);
       summary.moduleCount += images.modules.length;
       summary.tableCount += analysis.tables.length;
       summary.textCount += analysis.texts.length;
+      summary.fontCount += fontStats.count;
+      summary.minFontPt = Math.min(summary.minFontPt, fontStats.min);
+      summary.maxFontPt = Math.max(summary.maxFontPt, fontStats.max);
+      summary.fontsBelow10 += fontStats.below10;
+      summary.fontsBelow12 += fontStats.below12;
       const pptSlide = pres.addSlide();
       pptSlide.background = {
         color: analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "FFFFFF",
@@ -1203,7 +1257,7 @@ async function convert() {
       });
 
       if (opts.nativeTables) {
-        analysis.tables.forEach(table => addNativeTable(pptSlide, table, analysis.slideRect));
+        analysis.tables.forEach(table => addNativeTable(pptSlide, table, analysis.slideRect, opts));
       }
 
       if (opts.editableText) {
@@ -1213,6 +1267,11 @@ async function convert() {
       console.log(
         `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} modules=${images.modules.length} tables=${analysis.tables.length} text=${analysis.texts.length}`
       );
+      if (fontStats.count > 0) {
+        console.log(
+          `       fonts=${fontStats.min.toFixed(1)}-${fontStats.max.toFixed(1)}pt; css20px=${fontStats.css20PxPt.toFixed(1)}pt at ${Math.round(fontStats.slideWidthPx)}x${Math.round(fontStats.slideHeightPx)}px`
+        );
+      }
     }
 
     await pres.writeFile({ fileName: outputPath });
@@ -1227,6 +1286,18 @@ async function convert() {
       fs.rmSync(assetsDir, { recursive: true, force: true });
     } else {
       console.log(`Assets: ${assetsDir}`);
+    }
+    if (summary.fontCount > 0) {
+      console.log(`Font range: ${summary.minFontPt.toFixed(1)}-${summary.maxFontPt.toFixed(1)}pt`);
+      if (summary.fontsBelow10 > 0) {
+        console.warn(
+          `Warning: ${summary.fontsBelow10} text/table runs exported below 10pt. For PPT copy compatibility, enlarge the HTML font sizes or export with a matching --template-pptx / --font-scale.`
+        );
+      } else if (summary.fontsBelow12 > 0) {
+        console.warn(
+          `Warning: ${summary.fontsBelow12} text/table runs exported below 12pt. Body text may look small when copied into other decks.`
+        );
+      }
     }
     const stats = fs.statSync(outputPath);
     console.log(`Done: ${(stats.size / 1024).toFixed(1)} KB`);

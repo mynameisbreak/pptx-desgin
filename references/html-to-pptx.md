@@ -7,7 +7,7 @@ the computed HTML position, color, font, size, weight, and alignment.
 ## Command
 
 ```bash
-npm --prefix scripts run html-to-pptx -- --html path/to/deck.html --out output/deck.pptx
+npm --prefix scripts run html-to-pptx -- --html path/to/deck.html --out output/deck.pptx --width 960 --height 540
 ```
 
 If Playwright is not installed yet:
@@ -78,7 +78,7 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --snapshot-selector "[data-ppt-component]" \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
-  --width 1600 --height 900
+  --width 960 --height 540
 ```
 
 Useful flags:
@@ -93,13 +93,26 @@ Useful flags:
 
 ## Practical Rules
 
-- Build HTML slides at a stable 16:9 size, such as `1600x900`, `1280x720`, or `1920x1080`.
+- Build PPTX-bound HTML slides at a stable `960x540` 16:9 size by default. This maps
+  CSS pixels to PowerPoint points cleanly on the default `10 x 5.625` inch canvas:
+  `20px` becomes about `15pt`, `16px` becomes about `12pt`, and `14px` becomes about
+  `10.5pt`.
+- Larger preview canvases are acceptable only if font sizes are scaled with the canvas:
+  on `1280x720`, multiply the `960x540` CSS font sizes by `1.333`; on `1600x900`,
+  multiply by `1.667`; on `1920x1080`, multiply by `2`. Otherwise editable PPT text
+  will export with smaller point sizes even if the browser preview looks correct.
 - The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When copying into an existing deck,
   pass `--template-pptx <target.pptx>` so the output matches that deck's exact slide size and avoids
   PowerPoint/WPS scaling copied content smaller.
 - Pass `--width` and `--height` that match the CSS slide size. Font sizes are scaled from the slide's
   measured pixel size to this PPTX canvas, so mismatched viewport sizes will cause
   editable text to drift from the screenshot layer.
+- Avoid `transform: scale(...)`, CSS `zoom`, viewport-relative font sizes, and root
+  font-size hacks for text that must remain editable in PPTX. Use explicit `px`
+  values that correspond to the intended final PPT point size.
+- Keep final converted text within PPT-readable ranges: body `14-16pt`, captions
+  `10-12pt`, section headings `18-24pt`, page titles `28-36pt`. The converter prints
+  a per-slide font range and warns when text exports below `10pt` or `12pt`.
 - Temporary screenshot assets are deleted after a successful export by default. Use `--keep-assets`
   when debugging visual layer alignment.
 - Keep content in cards, panels, image blocks, charts, or tables. This helps automatic component detection

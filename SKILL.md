@@ -117,8 +117,24 @@ Use HTML when the user wants a fast visual preview or web-style deck.
 
 HTML canvas rule:
 
-- Use a fixed 16:9 slide size, preferably `1600 x 900`, `1280 x 720`, or `1920 x 1080`.
+- Use a fixed 16:9 slide size. For HTML that will be converted to editable PPTX, prefer
+  `960 x 540` because `20px` maps to about `15pt` on a `10 x 5.625` inch PPT slide.
+  `1280 x 720`, `1600 x 900`, and `1920 x 1080` are acceptable for preview-only HTML,
+  but their CSS font sizes must be increased proportionally before PPTX conversion.
 - Keep each slide in a visible `.slide`, `.ppt-slide`, `section`, or `[data-slide]` element.
+
+HTML-to-PPTX typography rule:
+
+- Treat CSS pixels as final PPT typography, not web typography. On a `10 x 5.625` inch
+  slide, `font-size: 20px` becomes `15pt` only when the HTML slide is `960 x 540`.
+  At `1280 x 720`, the same `20px` becomes `11.25pt`; at `1600 x 900`, it becomes
+  `9pt`. If using larger HTML canvases, scale CSS font sizes up by the same ratio.
+- Keep converted body text at `14-16pt`, captions at `10-12pt`, page titles at
+  `28-36pt`, and section headings at `18-24pt`. Do not rely on browser zoom or CSS
+  transforms to make text look larger.
+- Do not use `transform: scale(...)`, `zoom`, viewport-relative font sizes, or root
+  `font-size` tricks on slide content that needs editable PPT text. Use explicit px
+  sizes on text elements.
 
 ## HTML-to-PPTX Workflow
 
@@ -129,13 +145,14 @@ Read [references/html-to-pptx.md](references/html-to-pptx.md) before using this 
 Command:
 
 ```bash
-npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --out <project-name>/output/<project-name>.pptx --width 1600 --height 900
+npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --out <project-name>/output/<project-name>.pptx --width 960 --height 540
 ```
 
 Important:
 
 - The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When content will be copied into an existing deck, pass `--template-pptx <target.pptx>` so the output canvas exactly matches the target and PowerPoint/WPS does not shrink copied objects.
-- Pass `--width` and `--height` that match the CSS slide size.
+- Pass `--width` and `--height` that match the CSS slide size. Prefer `960 x 540`
+  for PPTX-bound HTML unless there is a specific reason to use a higher pixel canvas.
 - Do not export content as a full-slide screenshot. By default the converter does not create a full-slide screenshot layer; content cards, panels, charts, image blocks, and other visual modules are captured as separate layers or recreated with native PPT objects.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
 - Screenshots must not contain text. The converter hides DOM text before capturing background and module images, then redraws text as editable PPT text boxes.
