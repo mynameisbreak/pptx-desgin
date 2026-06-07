@@ -1,0 +1,1198 @@
+#!/usr/bin/env node
+
+/**
+ * Convert rendered HTML slides to PPTX.
+ *
+ * Rendering strategy:
+ * 1. Use Playwright to render the real HTML/CSS/images/icons.
+ * 2. Capture each marked module/div as a PNG visual layer.
+ * 3. Hide rendered text in screenshots.
+ * 4. Add editable PPT text boxes at the same positions with computed styles.
+ *
+ * Markup conventions:
+ * - Slide containers: [data-slide], .slide, .ppt-slide, section
+ * - Snapshot modules: [data-ppt-snapshot], [data-ppt-component],
+ *   [data-ppt-module], .ppt-snapshot, .ppt-component, .ppt-module
+ * - Optional background-only layers: [data-ppt-background],
+ *   .ppt-background, .slide-bg, .background-layer
+ * - Force editable text: [data-ppt-text]
+ * - Exclude editable text: [data-ppt-no-edit]
+ */
+
+const fs = require("fs");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const pptxgen = require("pptxgenjs");
+
+const SLIDE_W_IN = 10;
+const SLIDE_H_IN = 5.625;
+const PPTX_EMU_PER_IN = 914400;
+const USER_CWD = process.env.INIT_CWD || process.cwd();
+
+const DEFAULT_SLIDE_SELECTOR = "[data-slide], .slide, .ppt-slide, section";
+const DEFAULT_SNAPSHOT_SELECTOR = [
+  "[data-ppt-snapshot]",
+  "[data-ppt-component]",
+  "[data-ppt-module]",
+  ".ppt-snapshot",
+  ".ppt-component",
+  ".ppt-module",
+  ".card",
+  ".kpi-card",
+  ".metric-card",
+  ".chart-card",
+  ".visual-card",
+  ".content-card",
+  ".image-card",
+  ".title-bar",
+  ".foot-note",
+  ".panel",
+  ".region-panel",
+  ".region-group",
+  ".compact-notes",
+  ".summary-grid",
+  ".focus-list",
+  ".warn-box",
+  ".insight-box",
+  ".main-kpi",
+  "img",
+  "svg",
+  "canvas",
+  "[role='img']",
+].join(", ");
+const DEFAULT_BACKGROUND_SELECTOR = [
+  "[data-ppt-background]",
+  ".ppt-background",
+  ".slide-bg",
+  ".background-layer",
+].join(", ");
+const DEFAULT_TEXT_SELECTOR = [
+  "[data-ppt-text]",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "li",
+  "td",
+  "th",
+  "button",
+  "a",
+  "label",
+  "blockquote",
+  "figcaption",
+  "small",
+  "span",
+  "strong",
+  "em",
+].join(", ");
+
+function usage() {
+  console.log(`
+Usage:
+  node scripts/html-to-pptx.js --html <input.html|url> --out <output.pptx>
+
+Options:
+  --slide-selector <css>      Slide selector. Default: ${DEFAULT_SLIDE_SELECTOR}
+  --snapshot-selector <css>   Module/div screenshot selector.
+  --background-selector <css> Optional background-only screenshot selector.
+  --text-selector <css>       Editable text selector.
+  --width <px>                Browser viewport width. Default: 1600
+  --height <px>               Browser viewport height. Default: 900
+  --settle <ms>               Wait after loading. Default: 300
+  --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
+  --title <title>             PPTX document title.
+  --font-scale <number>       Scale editable text font sizes. Default: 1
+  --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
+  --text-y-nudge <px>         Shift editable text vertically in source pixels. Default: 0
+  --no-module-screenshots     Use one full-slide screenshot layer only.
+  --native-tables             Convert HTML tables to editable native PPT tables.
+  --no-text                   Do not add editable text overlays.
+  --keep-assets               Keep temporary screenshot assets beside the output.
+  --no-validate               Skip post-export PPTX validation.
+`);
+}
+
+function parseArgs() {
+  const args = process.argv.slice(2);
+  const opts = {
+    html: "",
+    out: "./output/html-export.pptx",
+    slideSelector: DEFAULT_SLIDE_SELECTOR,
+    snapshotSelector: DEFAULT_SNAPSHOT_SELECTOR,
+    backgroundSelector: DEFAULT_BACKGROUND_SELECTOR,
+    textSelector: DEFAULT_TEXT_SELECTOR,
+    width: 1600,
+    height: 900,
+    settleMs: 300,
+    browserChannel: "",
+    title: "",
+    fontScale: 1,
+    textXNudge: 0,
+    textYNudge: 0,
+    moduleScreenshots: true,
+    nativeTables: false,
+    editableText: true,
+    keepAssets: false,
+    validate: true,
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i];
+    const next = args[i + 1];
+    if (key === "--help" || key === "-h") {
+      usage();
+      process.exit(0);
+    } else if (key === "--html" && next) {
+      opts.html = next;
+      i++;
+    } else if (key === "--out" && next) {
+      opts.out = next;
+      i++;
+    } else if (key === "--slide-selector" && next) {
+      opts.slideSelector = next;
+      i++;
+    } else if (key === "--snapshot-selector" && next) {
+      opts.snapshotSelector = next;
+      i++;
+    } else if (key === "--background-selector" && next) {
+      opts.backgroundSelector = next;
+      i++;
+    } else if (key === "--text-selector" && next) {
+      opts.textSelector = next;
+      i++;
+    } else if (key === "--width" && next) {
+      opts.width = Number(next);
+      i++;
+    } else if (key === "--height" && next) {
+      opts.height = Number(next);
+      i++;
+    } else if (key === "--settle" && next) {
+      opts.settleMs = Number(next);
+      i++;
+    } else if (key === "--browser-channel" && next) {
+      opts.browserChannel = next;
+      i++;
+    } else if (key === "--title" && next) {
+      opts.title = next;
+      i++;
+    } else if (key === "--font-scale" && next) {
+      opts.fontScale = Number(next);
+      i++;
+    } else if (key === "--text-x-nudge" && next) {
+      opts.textXNudge = Number(next);
+      i++;
+    } else if (key === "--text-y-nudge" && next) {
+      opts.textYNudge = Number(next);
+      i++;
+    } else if (key === "--no-module-screenshots") {
+      opts.moduleScreenshots = false;
+    } else if (key === "--native-tables") {
+      opts.nativeTables = true;
+    } else if (key === "--no-text") {
+      opts.editableText = false;
+    } else if (key === "--keep-assets") {
+      opts.keepAssets = true;
+    } else if (key === "--no-validate") {
+      opts.validate = false;
+    }
+  }
+
+  if (!opts.html) {
+    usage();
+    throw new Error("Missing required --html argument.");
+  }
+  if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 1600;
+  if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 900;
+  if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 300;
+  if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
+  if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;
+  if (!Number.isFinite(opts.textYNudge)) opts.textYNudge = 0;
+
+  return opts;
+}
+
+function requirePlaywright() {
+  try {
+    return require("playwright");
+  } catch (err) {
+    throw new Error(
+      "Playwright is required for HTML rendering. Run `npm --prefix scripts install`, " +
+      "then `npx --prefix scripts playwright install chromium`."
+    );
+  }
+}
+
+function resolveUserPath(input) {
+  return path.isAbsolute(input) ? input : path.resolve(USER_CWD, input);
+}
+
+function inputToUrl(input) {
+  if (/^https?:\/\//i.test(input) || /^file:\/\//i.test(input)) return input;
+  const resolved = resolveUserPath(input);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`HTML input not found: ${resolved}`);
+  }
+  return pathToFileURL(resolved).href;
+}
+
+function ensureDir(filePath) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+}
+
+function ensureStandardWideLayout(pres) {
+  pres.defineLayout({
+    name: "PPTX_DESIGN_WIDE",
+    width: SLIDE_W_IN,
+    height: SLIDE_H_IN,
+  });
+  pres.layout = "PPTX_DESIGN_WIDE";
+}
+
+function tempDirFor(outputPath) {
+  const outDir = path.dirname(path.resolve(outputPath));
+  const base = path.basename(outputPath, path.extname(outputPath));
+  const dir = path.join(outDir, `.${base}-assets`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function normalizeColor(cssColor) {
+  if (!cssColor || cssColor === "transparent") return "000000";
+  const rgba = cssColor.match(/rgba?\(([^)]+)\)/i);
+  if (!rgba) return cssColor.replace(/^#/, "").slice(0, 6) || "000000";
+
+  const parts = rgba[1].split(",").map(part => part.trim());
+  const nums = parts.slice(0, 3).map(Number);
+  if (nums.some(n => !Number.isFinite(n))) return "000000";
+  return nums
+    .map(n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function firstFontFamily(fontFamily) {
+  if (!fontFamily) return "Arial";
+  return fontFamily.split(",")[0].replace(/^['"]|['"]$/g, "").trim() || "Arial";
+}
+
+function mapAlign(textAlign) {
+  if (textAlign === "center") return "center";
+  if (textAlign === "right" || textAlign === "end") return "right";
+  if (textAlign === "justify") return "justify";
+  return "left";
+}
+
+function mapTextAlign(style) {
+  if (style.justifyContent === "center" && (!style.textAlign || style.textAlign === "start" || style.textAlign === "left")) {
+    return "center";
+  }
+  if ((style.justifyContent === "flex-end" || style.justifyContent === "end") &&
+      (!style.textAlign || style.textAlign === "start" || style.textAlign === "left")) {
+    return "right";
+  }
+  return mapAlign(style.textAlign);
+}
+
+function mapValign(verticalAlign) {
+  if (verticalAlign === "middle") return "middle";
+  if (verticalAlign === "bottom") return "bottom";
+  return "top";
+}
+
+function mapTextValign(style) {
+  if (style.alignItems === "center" || style.verticalAlign === "middle") return "middle";
+  if (style.alignItems === "flex-end" || style.alignItems === "end" || style.verticalAlign === "bottom") return "bottom";
+  return "top";
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function clampSize(value, max) {
+  if (max <= 0) return 0;
+  return clamp(value, 0.01, max);
+}
+
+function slideScale(slideRect) {
+  return {
+    x: SLIDE_W_IN / slideRect.width,
+    y: SLIDE_H_IN / slideRect.height,
+  };
+}
+
+function pxToPt(px, slideRect) {
+  const scale = slideScale(slideRect);
+  const inches = px * ((scale.x + scale.y) / 2);
+  return inches * 72;
+}
+
+function lineHeightToPt(lineHeight, fontSizePx, slideRect) {
+  const numeric = parseFloat(lineHeight);
+  if (Number.isFinite(numeric)) return pxToPt(numeric, slideRect);
+  return pxToPt(fontSizePx * 1.2, slideRect);
+}
+
+function toPptRect(rect, slideRect) {
+  const { x: sx, y: sy } = slideScale(slideRect);
+  const x = clamp((rect.left - slideRect.left) * sx, 0, SLIDE_W_IN);
+  const y = clamp((rect.top - slideRect.top) * sy, 0, SLIDE_H_IN);
+  const w = rect.width * sx;
+  const h = rect.height * sy;
+  return {
+    x,
+    y,
+    w: clampSize(w, SLIDE_W_IN - x),
+    h: clampSize(h, SLIDE_H_IN - y),
+  };
+}
+
+function pptRectIsUsable(rect) {
+  return rect && rect.w > 0.01 && rect.h > 0.01;
+}
+
+async function launchBrowser(chromium, preferredChannel) {
+  const candidates = preferredChannel
+    ? [preferredChannel]
+    : [undefined, "msedge", "chrome"];
+  const errors = [];
+
+  for (const channel of candidates) {
+    try {
+      return await chromium.launch({
+        headless: true,
+        channel,
+      });
+    } catch (err) {
+      errors.push(`${channel || "bundled chromium"}: ${err.message.split("\n")[0]}`);
+    }
+  }
+
+  throw new Error(`Unable to launch a Chromium browser. Tried ${errors.join("; ")}`);
+}
+
+async function markSlides(page, slideSelector) {
+  const count = await page.evaluate((selector) => {
+    function visible(el) {
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        Number(style.opacity) !== 0 &&
+        rect.width > 0 &&
+        rect.height > 0;
+    }
+
+    let slides = Array.from(document.querySelectorAll(selector)).filter(visible);
+    if (slides.length === 0) slides = [document.body];
+
+    slides.forEach((slide, index) => {
+      slide.setAttribute("data-pptx-slide-index", String(index));
+    });
+
+    return slides.length;
+  }, slideSelector);
+
+  return count;
+}
+
+async function analyzeSlide(page, index, opts) {
+  return page.evaluate(({ index, snapshotSelector, backgroundSelector, textSelector, moduleScreenshots, editableText, nativeTables }) => {
+    function visible(el) {
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        Number(style.opacity) !== 0 &&
+        rect.width > 0 &&
+        rect.height > 0;
+    }
+
+    function rectFor(el) {
+      const rect = el.getBoundingClientRect();
+      return {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        right: rect.right,
+        bottom: rect.bottom,
+      };
+    }
+
+    function hasText(el) {
+      return Boolean((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim());
+    }
+
+    function hasDirectText(el) {
+      return Array.from(el.childNodes).some(node =>
+        node.nodeType === Node.TEXT_NODE && node.textContent.replace(/\s+/g, "").length > 0
+      );
+    }
+
+    function isInlineTextElement(el) {
+      const display = window.getComputedStyle(el).display;
+      return display === "contents" ||
+        display.startsWith("inline") ||
+        /^(SPAN|STRONG|EM|SMALL|B|I|U|S|MARK|SUB|SUP|A|LABEL)$/i.test(el.tagName);
+    }
+
+    function textValue(el) {
+      return (el.innerText || el.textContent || "")
+        .replace(/\u00a0/g, " ")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n[ \t]+/g, "\n")
+        .replace(/[ \t]{2,}/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+
+    function normalizeRunText(text) {
+      return (text || "")
+        .replace(/\u00a0/g, " ")
+        .replace(/[ \t\r\n]+/g, " ");
+    }
+
+    function numericStyleValue(value) {
+      const numeric = parseFloat(value);
+      return Number.isFinite(numeric) ? numeric : 0;
+    }
+
+    function contentRectFor(el) {
+      const style = window.getComputedStyle(el);
+      const rect = rectFor(el);
+      const left = rect.left + numericStyleValue(style.paddingLeft);
+      const top = rect.top + numericStyleValue(style.paddingTop);
+      const right = rect.right - numericStyleValue(style.paddingRight);
+      const bottom = rect.bottom - numericStyleValue(style.paddingBottom);
+      if (right <= left || bottom <= top) return rect;
+      return {
+        left,
+        top,
+        width: right - left,
+        height: bottom - top,
+        right,
+        bottom,
+      };
+    }
+
+    function isLeafTextDiv(el) {
+      if (!/^(DIV|SECTION|ARTICLE|ASIDE|HEADER|FOOTER)$/i.test(el.tagName)) return false;
+      if (!hasText(el)) return false;
+      const textChildren = Array.from(el.children).filter(child => visible(child) && hasText(child));
+      if (textChildren.length === 0) return true;
+
+      // Mixed inline copy such as:
+      // <div class="insight-box">文字 <span>97%</span> 文字</div>
+      // should become one editable PPT text box. Otherwise only the spans are
+      // selected and the surrounding direct text disappears.
+      return hasDirectText(el) && textChildren.every(isInlineTextElement);
+    }
+
+    function textExcluded(el) {
+      if (el.closest("[data-ppt-no-edit], [data-ppt-no-text], [aria-hidden='true']")) return true;
+      return nativeTables && Boolean(el.closest("table, [data-pptx-native-table]"));
+    }
+
+    function transparentBackground(value) {
+      return !value || value === "transparent" || /rgba?\(0,\s*0,\s*0,\s*0\)/i.test(value);
+    }
+
+    function solidColor(value) {
+      return !transparentBackground(value) ? value : "";
+    }
+
+    function hasVisiblePseudo(el, pseudo) {
+      const style = window.getComputedStyle(el, pseudo);
+      const content = style.content;
+      if (!content || content === "none" || content === "normal") return false;
+      const rect = rectFor(el);
+      const width = numericStyleValue(style.width);
+      const height = numericStyleValue(style.height);
+      return rect.width > 0 && rect.height > 0 && (width > 0 || height > 0 || !transparentBackground(style.backgroundColor));
+    }
+
+    function hasVisualBox(el) {
+      const style = window.getComputedStyle(el);
+      const rect = rectFor(el);
+      if (rect.width < 2 || rect.height < 2) return false;
+      if (!transparentBackground(style.backgroundColor)) return true;
+      if (style.backgroundImage && style.backgroundImage !== "none") return true;
+      if (style.borderImageSource && style.borderImageSource !== "none") return true;
+      if (style.boxShadow && style.boxShadow !== "none") return true;
+      if (parseFloat(style.borderTopWidth) > 0 ||
+          parseFloat(style.borderRightWidth) > 0 ||
+          parseFloat(style.borderBottomWidth) > 0 ||
+          parseFloat(style.borderLeftWidth) > 0) return true;
+      if (parseFloat(style.borderTopLeftRadius) > 0 ||
+          parseFloat(style.borderTopRightRadius) > 0 ||
+          parseFloat(style.borderBottomRightRadius) > 0 ||
+          parseFloat(style.borderBottomLeftRadius) > 0) return true;
+      if (hasVisiblePseudo(el, "::before") || hasVisiblePseudo(el, "::after")) return true;
+      return /^(IMG|SVG|CANVAS|VIDEO)$/i.test(el.tagName) || el.getAttribute("role") === "img";
+    }
+
+    function hasOwnVisualSurface(el) {
+      const style = window.getComputedStyle(el);
+      return !transparentBackground(style.backgroundColor) ||
+        (style.backgroundImage && style.backgroundImage !== "none") ||
+        (style.boxShadow && style.boxShadow !== "none") ||
+        parseFloat(style.borderTopWidth) > 0 ||
+        parseFloat(style.borderRightWidth) > 0 ||
+        parseFloat(style.borderBottomWidth) > 0 ||
+        parseFloat(style.borderLeftWidth) > 0 ||
+        hasVisiblePseudo(el, "::before") ||
+        hasVisiblePseudo(el, "::after");
+    }
+
+    function visualChildrenOf(el) {
+      return Array.from(el.children).filter(child => visible(child) && hasVisualBox(child));
+    }
+
+    function isAutoSnapshotCandidate(el) {
+      if (!/^(DIV|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|FIGURE|IMG|SVG|CANVAS|VIDEO)$/i.test(el.tagName)) return false;
+      if (el === slide || el.closest("[data-ppt-no-snapshot], [data-ppt-no-image], [aria-hidden='true']")) return false;
+      if (nativeTables && el.closest("table")) return false;
+      if (!hasVisualBox(el)) return false;
+
+      const rect = rectFor(el);
+      const slideArea = Math.max(1, slideRect.width * slideRect.height);
+      const areaRatio = (rect.width * rect.height) / slideArea;
+      const hasExplicitVisual = /^(IMG|SVG|CANVAS|VIDEO)$/i.test(el.tagName) ||
+        Boolean(el.querySelector("img, svg, canvas, video, [role='img']"));
+      const children = visualChildrenOf(el);
+
+      if (areaRatio > 0.9 && children.length > 0) return false;
+      if (children.length > 0 && !hasExplicitVisual && !hasOwnVisualSurface(el)) {
+        return false;
+      }
+      return true;
+    }
+
+    function styleFor(el) {
+      const style = window.getComputedStyle(el);
+      return {
+        color: style.color,
+        backgroundColor: transparentBackground(style.backgroundColor) ? "" : style.backgroundColor,
+        fontSize: parseFloat(style.fontSize) || 12,
+        fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        fontStyle: style.fontStyle,
+        letterSpacing: style.letterSpacing,
+        textAlign: style.textAlign,
+        verticalAlign: style.verticalAlign,
+        display: style.display,
+        justifyContent: style.justifyContent,
+        alignItems: style.alignItems,
+        lineHeight: style.lineHeight,
+        opacity: parseFloat(style.opacity || "1"),
+      };
+    }
+
+    function runOptionsFor(nodeEl) {
+      const style = styleFor(nodeEl);
+      return {
+        color: style.color,
+        fontSize: style.fontSize,
+        fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        fontStyle: style.fontStyle,
+        letterSpacing: style.letterSpacing,
+        opacity: style.opacity,
+      };
+    }
+
+    function richTextRunsFor(el) {
+      if (!hasDirectText(el)) return [];
+      const runs = [];
+
+      function pushRun(text, sourceEl) {
+        const normalized = normalizeRunText(text);
+        if (!normalized) return;
+        runs.push({
+          text: normalized,
+          style: runOptionsFor(sourceEl || el),
+        });
+      }
+
+      function walk(node, sourceEl) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          pushRun(node.textContent, sourceEl);
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+        const childEl = node;
+        if (!visible(childEl) || textExcluded(childEl)) return;
+        if (!isInlineTextElement(childEl)) return;
+        Array.from(childEl.childNodes).forEach(child => walk(child, childEl));
+      }
+
+      Array.from(el.childNodes).forEach(node => walk(node, el));
+      while (runs.length > 0 && !runs[0].text.trim()) runs.shift();
+      while (runs.length > 0 && !runs[runs.length - 1].text.trim()) runs.pop();
+      if (runs.length === 0) return [];
+      runs[0].text = runs[0].text.replace(/^\s+/, "");
+      runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\s+$/, "");
+      return runs.filter(run => run.text);
+    }
+
+    function tableInfo(tableEl, tableIndex) {
+      tableEl.setAttribute("data-pptx-native-table", `${index}-${tableIndex}`);
+      const rows = Array.from(tableEl.rows).filter(row => visible(row));
+      const firstRowCells = rows[0] ? Array.from(rows[0].cells) : [];
+      const tableRect = rectFor(tableEl);
+      const colWidths = firstRowCells.map(cell => rectFor(cell).width);
+      const rowHeights = rows.map(row => rectFor(row).height);
+
+      return {
+        index: tableIndex,
+        rect: tableRect,
+        colWidths,
+        rowHeights,
+        rows: rows.map(row => ({
+          cells: Array.from(row.cells).map(cell => ({
+            text: textValue(cell),
+            rect: rectFor(cell),
+            isHeader: cell.tagName.toUpperCase() === "TH",
+            colSpan: cell.colSpan || 1,
+            rowSpan: cell.rowSpan || 1,
+            style: styleFor(cell),
+          })),
+        })),
+      };
+    }
+
+    const slide = document.querySelector(`[data-pptx-slide-index="${index}"]`);
+    if (!slide) throw new Error(`Slide ${index + 1} was not found.`);
+
+    const slideRect = rectFor(slide);
+    const slideStyle = window.getComputedStyle(slide);
+    const slideBackgroundColor = solidColor(slideStyle.backgroundColor);
+    const tables = nativeTables
+      ? Array.from(slide.querySelectorAll("table")).filter(el => visible(el)).map(tableInfo)
+      : [];
+
+    let backgroundEls = [];
+    if (moduleScreenshots && backgroundSelector) {
+      const rawBackgrounds = Array.from(slide.querySelectorAll(backgroundSelector))
+        .filter(el => visible(el) && el !== slide && !el.closest("table"));
+      backgroundEls = rawBackgrounds.filter(el => !rawBackgrounds.some(other => other !== el && other.contains(el)));
+    }
+    backgroundEls.forEach((el, bgIndex) => {
+      el.setAttribute("data-pptx-background-index", `${index}-${bgIndex}`);
+    });
+
+    let snapshotEls = [];
+    if (moduleScreenshots && snapshotSelector) {
+      const explicit = Array.from(slide.querySelectorAll(snapshotSelector))
+        .filter(el => visible(el) && el !== slide && (!nativeTables || !el.closest("table")))
+        .filter(el => !backgroundEls.some(bg => bg === el || bg.contains(el)));
+      const autoSelector = nativeTables
+        ? "div, section, article, aside, header, footer, figure, img, svg, canvas, video, [role='img']"
+        : "div, section, article, aside, header, footer, figure, table, img, svg, canvas, video, [role='img']";
+      const automatic = Array.from(slide.querySelectorAll(autoSelector))
+        .filter(el => visible(el) && isAutoSnapshotCandidate(el))
+        .filter(el => !backgroundEls.some(bg => bg === el || bg.contains(el)));
+      const raw = Array.from(new Set([...explicit, ...automatic]));
+      snapshotEls = raw.filter(el => hasOwnVisualSurface(el) || !raw.some(other => other !== el && other.contains(el)))
+        .filter(el => !tables.some(table => table.rect.left >= rectFor(el).left &&
+          table.rect.right <= rectFor(el).right &&
+          table.rect.top >= rectFor(el).top &&
+          table.rect.bottom <= rectFor(el).bottom &&
+          /^TABLE$/i.test(el.tagName)));
+    }
+    snapshotEls.forEach((el, shotIndex) => {
+      el.setAttribute("data-pptx-shot-index", `${index}-${shotIndex}`);
+    });
+
+    let textEls = [];
+    if (editableText) {
+      const semantic = Array.from(slide.querySelectorAll(textSelector));
+      const leafContainers = Array.from(slide.querySelectorAll("div, section, article, aside, header, footer"))
+        .filter(isLeafTextDiv);
+      const all = Array.from(new Set([...semantic, ...leafContainers]))
+        .filter(el => visible(el) && hasText(el) && !textExcluded(el));
+
+      textEls = all.filter(el => !all.some(other => other !== el && other.contains(el)));
+    }
+
+    const texts = textEls.map((el, textIndex) => {
+      el.setAttribute("data-pptx-text-index", `${index}-${textIndex}`);
+      const style = styleFor(el);
+      const rect = contentRectFor(el);
+      const runs = richTextRunsFor(el);
+      return {
+        text: textValue(el),
+        rect,
+        runs,
+        style,
+      };
+    }).filter(item => item.text && item.rect.width > 1 && item.rect.height > 1);
+
+    return {
+      slideRect,
+      slideBackgroundColor,
+      backgrounds: backgroundEls.map((el, bgIndex) => ({
+        index: bgIndex,
+        rect: rectFor(el),
+      })),
+      snapshots: snapshotEls.map((el, shotIndex) => ({
+        index: shotIndex,
+        rect: rectFor(el),
+      })),
+      tables,
+      texts,
+    };
+  }, {
+    index,
+    snapshotSelector: opts.snapshotSelector,
+    backgroundSelector: opts.backgroundSelector,
+    textSelector: opts.textSelector,
+    moduleScreenshots: opts.moduleScreenshots,
+    editableText: opts.editableText,
+    nativeTables: opts.nativeTables,
+  });
+}
+
+async function prepareSlideForScreenshots(page, slideIndex, opts) {
+  await page.evaluate(({ index, nativeTables }) => {
+    const slide = document.querySelector(`[data-pptx-slide-index="${index}"]`);
+    if (!slide) return;
+
+    function hasDirectText(el) {
+      return Array.from(el.childNodes).some(node =>
+        node.nodeType === Node.TEXT_NODE && node.textContent.replace(/\s+/g, "").length > 0
+      );
+    }
+
+    const textSelector = [
+      "h1", "h2", "h3", "h4", "h5", "h6",
+      "p", "span", "strong", "em", "small", "label",
+      "li", "button", "a", "blockquote", "figcaption",
+      "[data-ppt-text]", "[data-pptx-text-index]",
+    ].join(", ");
+
+    const textEls = new Set([
+      ...Array.from(slide.querySelectorAll(textSelector)),
+      ...Array.from(slide.querySelectorAll("*")).filter(hasDirectText),
+    ]);
+
+    textEls.forEach((el) => {
+      if (/^(svg|path|circle|rect|line|polyline|polygon|canvas|img)$/i.test(el.tagName)) return;
+      el.style.setProperty("color", "transparent", "important");
+      el.style.setProperty("-webkit-text-fill-color", "transparent", "important");
+      el.style.setProperty("text-shadow", "none", "important");
+      el.style.setProperty("caret-color", "transparent", "important");
+    });
+
+    if (nativeTables) {
+      slide.querySelectorAll("table, [data-pptx-native-table]").forEach((el) => {
+        el.style.setProperty("visibility", "hidden", "important");
+      });
+    }
+  }, { index: slideIndex, nativeTables: opts.nativeTables });
+}
+
+async function setSnapshotsVisibility(page, slideIndex, visibility) {
+  await page.evaluate(({ index, visibility }) => {
+    const slide = document.querySelector(`[data-pptx-slide-index="${index}"]`);
+    if (!slide) return;
+    slide.querySelectorAll("[data-pptx-shot-index]").forEach((el) => {
+      el.style.setProperty("visibility", visibility, "important");
+    });
+  }, { index: slideIndex, visibility });
+}
+
+async function screenshotSnapshotLayer(page, slideIndex, snapshotIndex, outputPath) {
+  await page.evaluate(({ slideIndex, snapshotIndex }) => {
+    const selector = `[data-pptx-shot-index="${slideIndex}-${snapshotIndex}"]`;
+    const target = document.querySelector(selector);
+    if (!target) return;
+    target.querySelectorAll("[data-pptx-shot-index]").forEach((el) => {
+      el.setAttribute("data-pptx-layer-hidden", "1");
+      el.style.setProperty("visibility", "hidden", "important");
+    });
+  }, { slideIndex, snapshotIndex });
+
+  await page.locator(`[data-pptx-shot-index="${slideIndex}-${snapshotIndex}"]`)
+    .screenshot({ path: outputPath, animations: "disabled" });
+
+  await page.evaluate(({ slideIndex, snapshotIndex }) => {
+    const selector = `[data-pptx-shot-index="${slideIndex}-${snapshotIndex}"]`;
+    const target = document.querySelector(selector);
+    if (!target) return;
+    target.querySelectorAll("[data-pptx-layer-hidden='1']").forEach((el) => {
+      el.style.setProperty("visibility", "visible", "important");
+      el.removeAttribute("data-pptx-layer-hidden");
+    });
+  }, { slideIndex, snapshotIndex });
+}
+
+async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
+  await prepareSlideForScreenshots(page, slideIndex, opts);
+
+  const backgrounds = [];
+  if (!opts.moduleScreenshots) {
+    const slideLocator = page.locator(`[data-pptx-slide-index="${slideIndex}"]`);
+    const fullSlidePath = path.join(assetsDir, `slide_${String(slideIndex + 1).padStart(2, "0")}_full.png`);
+    await slideLocator.screenshot({ path: fullSlidePath, animations: "disabled" });
+    backgrounds.push({ path: fullSlidePath, rect: analysis.slideRect });
+    return { backgrounds, modules: [] };
+  }
+
+  for (const background of analysis.backgrounds) {
+    const backgroundPath = path.join(
+      assetsDir,
+      `slide_${String(slideIndex + 1).padStart(2, "0")}_background_${String(background.index + 1).padStart(2, "0")}.png`
+    );
+    await page.locator(`[data-pptx-background-index="${slideIndex}-${background.index}"]`)
+      .screenshot({ path: backgroundPath, animations: "disabled" });
+    backgrounds.push({ path: backgroundPath, rect: background.rect });
+  }
+
+  const modules = [];
+  for (const snapshot of analysis.snapshots) {
+    const modulePath = path.join(
+      assetsDir,
+      `slide_${String(slideIndex + 1).padStart(2, "0")}_module_${String(snapshot.index + 1).padStart(2, "0")}.png`
+    );
+    await screenshotSnapshotLayer(page, slideIndex, snapshot.index, modulePath);
+    modules.push({ path: modulePath, rect: snapshot.rect });
+  }
+
+  return { backgrounds, modules };
+}
+
+function textOptionStyle(style, slideRect, fontScale) {
+  const fontSize = clamp(pxToPt(style.fontSize, slideRect) * fontScale, 4, 96);
+  const weight = String(style.fontWeight || "");
+  const numericWeight = Number(weight);
+  const opacity = Number.isFinite(style.opacity) ? style.opacity : 1;
+  const letterSpacingPx = parseFloat(style.letterSpacing);
+  const charSpacing = Number.isFinite(letterSpacingPx)
+    ? Math.round(pxToPt(letterSpacingPx, slideRect) * fontScale)
+    : 0;
+
+  const options = {
+    fontSize,
+    fontFace: firstFontFamily(style.fontFamily),
+    color: normalizeColor(style.color),
+    bold: Number.isFinite(numericWeight) ? numericWeight >= 600 : /bold/i.test(weight),
+    italic: style.fontStyle === "italic" || style.fontStyle === "oblique",
+    transparency: clamp(Math.round((1 - opacity) * 100), 0, 100),
+  };
+  if (charSpacing !== 0) options.charSpacing = charSpacing;
+  return options;
+}
+
+function textFitOptions() {
+  return {
+    fit: "none",
+    autoFit: false,
+    shrinkTextToFit: false,
+    isTextBox: true,
+  };
+}
+
+function addTextOverlay(slide, item, slideRect, opts) {
+  const adjustedRect = {
+    ...item.rect,
+    left: item.rect.left + opts.textXNudge,
+    right: item.rect.right + opts.textXNudge,
+    top: item.rect.top + opts.textYNudge,
+    bottom: item.rect.bottom + opts.textYNudge,
+  };
+  const rect = toPptRect(adjustedRect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+
+  const baseTextStyle = textOptionStyle(item.style, slideRect, opts.fontScale);
+  const lineSpacing = clamp(
+    lineHeightToPt(item.style.lineHeight, item.style.fontSize, slideRect) * opts.fontScale,
+    baseTextStyle.fontSize,
+    baseTextStyle.fontSize * 2.5
+  );
+  const lineCount = Math.max(1, String(item.text || "").split(/\n/).length);
+  const minimumHeight = (lineSpacing / 72) * lineCount * 1.12;
+  const textHeight = Math.max(rect.h + 0.08, minimumHeight);
+  const richRuns = Array.isArray(item.runs) && item.runs.length > 1
+    ? item.runs.map(run => ({
+      text: run.text,
+      options: textOptionStyle(run.style || item.style, slideRect, opts.fontScale),
+    }))
+    : null;
+
+  slide.addText(richRuns || item.text, {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: textHeight,
+    margin: [0, 0, 0, 0],
+    breakLine: false,
+    ...textFitOptions(),
+    ...baseTextStyle,
+    align: mapTextAlign(item.style),
+    valign: mapTextValign(item.style),
+    lineSpacing,
+  });
+}
+
+async function patchPptxTextBehavior(outputPath) {
+  const JSZip = require("jszip");
+  const tmpPath = `${outputPath}.tmp`;
+
+  function addNoAutofitToTextBodies(xml) {
+    return xml.replace(/<a:bodyPr([^>]*)>([\s\S]*?)<\/a:bodyPr>/g, (match, attrs, inner) => {
+      if (/<a:(?:noAutofit|normAutofit|spAutoFit)\b/.test(inner)) return match;
+      return `<a:bodyPr${attrs}>${inner}<a:noAutofit/></a:bodyPr>`;
+    });
+  }
+
+  function patchPresentationSize(xml) {
+    const cx = Math.round(SLIDE_W_IN * PPTX_EMU_PER_IN);
+    const cy = Math.round(SLIDE_H_IN * PPTX_EMU_PER_IN);
+    return xml.replace(/<p:sldSz\b[^>]*\/>/, `<p:sldSz cx="${cx}" cy="${cy}" type="wide"/>`);
+  }
+
+  const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
+  const files = Object.keys(zip.files);
+  await Promise.all(files.map(async (fileName) => {
+    const file = zip.file(fileName);
+    if (!file) return;
+    if (/^ppt\/slides\/slide\d+\.xml$/.test(fileName)) {
+      const xml = await file.async("string");
+      zip.file(fileName, addNoAutofitToTextBodies(xml));
+    } else if (fileName === "ppt/presentation.xml") {
+      const xml = await file.async("string");
+      zip.file(fileName, patchPresentationSize(xml));
+    }
+  }));
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  fs.writeFileSync(tmpPath, buffer);
+  fs.copyFileSync(tmpPath, outputPath);
+  fs.rmSync(tmpPath, { force: true });
+}
+
+async function validatePptx(outputPath, expected) {
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
+  const presentationXml = await zip.file("ppt/presentation.xml").async("string");
+  const sizeMatch = presentationXml.match(/<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"[^>]*>/);
+  if (!sizeMatch) throw new Error("Validation failed: missing presentation slide size.");
+
+  const expectedCx = Math.round(SLIDE_W_IN * PPTX_EMU_PER_IN);
+  const expectedCy = Math.round(SLIDE_H_IN * PPTX_EMU_PER_IN);
+  const actualCx = Number(sizeMatch[1]);
+  const actualCy = Number(sizeMatch[2]);
+  if (actualCx !== expectedCx || actualCy !== expectedCy) {
+    throw new Error(
+      `Validation failed: slide size is ${actualCx}x${actualCy} EMU, expected ${expectedCx}x${expectedCy}.`
+    );
+  }
+
+  const slideFiles = Object.keys(zip.files).filter(fileName => /^ppt\/slides\/slide\d+\.xml$/.test(fileName));
+  if (slideFiles.length !== expected.slideCount) {
+    throw new Error(`Validation failed: found ${slideFiles.length} slides, expected ${expected.slideCount}.`);
+  }
+
+  let textCount = 0;
+  let tableCount = 0;
+  let noAutofitCount = 0;
+  for (const fileName of slideFiles) {
+    const xml = await zip.file(fileName).async("string");
+    textCount += (xml.match(/<a:t>/g) || []).length;
+    tableCount += (xml.match(/<a:tbl>/g) || []).length;
+    noAutofitCount += (xml.match(/<a:noAutofit\/>/g) || []).length;
+  }
+
+  if (expected.editableText && expected.textCount > 0 && textCount === 0) {
+    throw new Error(`Validation failed: no editable text found, expected about ${expected.textCount} text boxes.`);
+  }
+  if (expected.tableCount > 0 && tableCount === 0) {
+    throw new Error(`Validation failed: no native tables found, expected ${expected.tableCount}.`);
+  }
+  if (expected.editableText && expected.textCount > 0 && noAutofitCount === 0) {
+    throw new Error("Validation failed: editable text bodies are missing noAutofit markers.");
+  }
+
+  return { slideCount: slideFiles.length, textCount, tableCount, noAutofitCount };
+}
+
+function tableCellOptions(cell, slideRect) {
+  const fontSize = clamp(pxToPt(cell.style.fontSize, slideRect), 4, 40);
+  const weight = String(cell.style.fontWeight || "");
+  const numericWeight = Number(weight);
+  const options = {
+    margin: 0.03,
+    fontSize,
+    fontFace: firstFontFamily(cell.style.fontFamily),
+    color: normalizeColor(cell.style.color),
+    bold: cell.isHeader || (Number.isFinite(numericWeight) ? numericWeight >= 600 : /bold/i.test(weight)),
+    italic: cell.style.fontStyle === "italic" || cell.style.fontStyle === "oblique",
+    align: mapAlign(cell.style.textAlign),
+    valign: mapValign(cell.style.verticalAlign),
+  };
+
+  const fill = normalizeColor(cell.style.backgroundColor);
+  if (fill && fill !== "000000" && !/rgba?\(0,\s*0,\s*0,\s*0\)/i.test(cell.style.backgroundColor || "")) {
+    options.fill = { color: fill };
+  }
+  if (cell.colSpan > 1) options.colspan = cell.colSpan;
+  if (cell.rowSpan > 1) options.rowspan = cell.rowSpan;
+  return options;
+}
+
+function addNativeTable(slide, table, slideRect) {
+  const rect = toPptRect(table.rect, slideRect);
+  if (!pptRectIsUsable(rect) || table.rows.length === 0) return;
+
+  const rows = table.rows.map(row => row.cells.map(cell => ({
+    text: cell.text,
+    options: tableCellOptions(cell, slideRect),
+  })));
+  const colW = table.colWidths.map(width => width * (SLIDE_W_IN / slideRect.width));
+  const totalColW = colW.reduce((sum, width) => sum + width, 0);
+  const scaledColW = totalColW > 0
+    ? colW.map(width => width * (rect.w / totalColW))
+    : undefined;
+  const rowH = table.rowHeights.map(height => Math.max(0.08, height * (SLIDE_H_IN / slideRect.height)));
+
+  slide.addTable(rows, {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    colW: scaledColW,
+    rowH,
+    margin: 0.03,
+    border: { pt: 0.4, color: "D9E2EC" },
+    color: "0F172A",
+    valign: "middle",
+    fit: "shrink",
+  });
+}
+
+async function convert() {
+  const opts = parseArgs();
+  const { chromium } = requirePlaywright();
+  const outputPath = resolveUserPath(opts.out);
+  const inputUrl = inputToUrl(opts.html);
+  ensureDir(outputPath);
+  const assetsDir = tempDirFor(outputPath);
+  const summary = {
+    slideCount: 0,
+    moduleCount: 0,
+    tableCount: 0,
+    textCount: 0,
+    editableText: opts.editableText,
+    nativeTables: opts.nativeTables,
+  };
+
+  console.log("HTML to PPTX converter");
+  console.log(`Input:  ${inputUrl}`);
+  console.log(`Output: ${outputPath}`);
+
+  const browser = await launchBrowser(chromium, opts.browserChannel || "");
+
+  try {
+    const page = await browser.newPage({
+      viewport: { width: opts.width, height: opts.height },
+      deviceScaleFactor: 2,
+    });
+    await page.emulateMedia({ media: "screen" });
+    await page.goto(inputUrl, { waitUntil: "networkidle", timeout: 60000 });
+    await page.evaluate(() => {
+      if (document.fonts && document.fonts.ready) return document.fonts.ready.then(() => true);
+      return true;
+    });
+    if (opts.settleMs > 0) await page.waitForTimeout(opts.settleMs);
+
+    const slideCount = await markSlides(page, opts.slideSelector);
+    summary.slideCount = slideCount;
+    console.log(`Slides: ${slideCount}`);
+
+    const pres = new pptxgen();
+    ensureStandardWideLayout(pres);
+    pres.author = "ppt-design";
+    pres.subject = "HTML rendered to PPTX";
+    pres.title = opts.title || path.basename(outputPath, ".pptx");
+    pres.lang = "zh-CN";
+    pres.theme = {
+      headFontFace: "Microsoft YaHei",
+      bodyFontFace: "Microsoft YaHei",
+      lang: "zh-CN",
+    };
+
+    for (let i = 0; i < slideCount; i++) {
+      const analysis = await analyzeSlide(page, i, opts);
+      const images = await captureSlideImages(page, i, analysis, assetsDir, opts);
+      summary.moduleCount += images.modules.length;
+      summary.tableCount += analysis.tables.length;
+      summary.textCount += analysis.texts.length;
+      const pptSlide = pres.addSlide();
+      pptSlide.background = {
+        color: analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "FFFFFF",
+      };
+
+      images.backgrounds.forEach(background => {
+        const rect = toPptRect(background.rect, analysis.slideRect);
+        pptSlide.addImage({
+          path: background.path,
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+        });
+      });
+
+      images.modules.forEach(module => {
+        const rect = toPptRect(module.rect, analysis.slideRect);
+        pptSlide.addImage({
+          path: module.path,
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+        });
+      });
+
+      if (opts.nativeTables) {
+        analysis.tables.forEach(table => addNativeTable(pptSlide, table, analysis.slideRect));
+      }
+
+      if (opts.editableText) {
+        analysis.texts.forEach(item => addTextOverlay(pptSlide, item, analysis.slideRect, opts));
+      }
+
+      console.log(
+        `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} modules=${images.modules.length} tables=${analysis.tables.length} text=${analysis.texts.length}`
+      );
+    }
+
+    await pres.writeFile({ fileName: outputPath });
+    await patchPptxTextBehavior(outputPath);
+    if (opts.validate) {
+      const validation = await validatePptx(outputPath, summary);
+      console.log(
+        `Validated: slides=${validation.slideCount} text=${validation.textCount} tables=${validation.tableCount} noAutofit=${validation.noAutofitCount}`
+      );
+    }
+    if (!opts.keepAssets) {
+      fs.rmSync(assetsDir, { recursive: true, force: true });
+    } else {
+      console.log(`Assets: ${assetsDir}`);
+    }
+    const stats = fs.statSync(outputPath);
+    console.log(`Done: ${(stats.size / 1024).toFixed(1)} KB`);
+  } finally {
+    await browser.close();
+  }
+}
+
+convert().catch((err) => {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
+});

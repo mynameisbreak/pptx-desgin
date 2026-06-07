@@ -4,15 +4,13 @@
   "description": "PPTX compilation scripts for ppt-design skill",
   "scripts": {
     "compile": "node compile.js",
-    "preview": "node preview.js"
+    "html-to-pptx": "node html-to-pptx.js"
   },
   "dependencies": {
+    "jszip": "^3.10.1",
     "pptxgenjs": "^3.12.0"
   },
   "optionalDependencies": {
-    "sharp": "^0.33.0",
-    "react": "^18.0.0",
-    "react-dom": "^18.0.0",
-    "react-icons": "^5.0.0"
+    "playwright": "^1.60.0"
   }
 }

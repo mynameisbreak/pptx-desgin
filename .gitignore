@@ -1,0 +1,16 @@
+.claude/
+.omc/
+node_modules/
+package-lock.json
+test-ai-demo/output/
+test-ai-demo/
+dist/
+**/node_modules/
+**/.playwright/
+**/.cache/
+**/.local-browsers/
+**/.ms-playwright/
+**/~$*.pptx
+**/.DS_Store
+**/output/.*-assets/
+**/output/.html-*-assets/

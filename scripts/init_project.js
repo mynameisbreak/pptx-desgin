@@ -12,6 +12,7 @@
  *       theme.js       — 默认主题
  *       slide_01.js    — 封面页模板
  *       slide_02.js    — 目录页模板
+ *     html/            — HTML 预览和 HTML-to-PPTX 源文件
  *     output/          — 编译输出目录
  *     deck.json        — 内容数据源
  */
@@ -20,17 +21,36 @@ const fs = require("fs");
 const path = require("path");
 
 const projectName = process.argv[2];
-if (!projectName) {
-  console.error("用法: node init_project.js <项目名称>");
-  process.exit(1);
+
+function usage() {
+  console.log(`
+用法:
+  node scripts/init_project.js <项目名称>
+
+生成:
+  <项目名称>/
+    deck.json
+    slides/theme.js
+    slides/slide_01.js
+    slides/slide_02.js
+    html/
+    output/
+`);
+}
+
+if (!projectName || projectName === "--help" || projectName === "-h") {
+  usage();
+  process.exit(projectName ? 0 : 1);
 }
 
 const projectDir = path.resolve(projectName);
 const slidesDir = path.join(projectDir, "slides");
+const htmlDir = path.join(projectDir, "html");
 const outputDir = path.join(projectDir, "output");
+const outputSlug = path.basename(projectDir).replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "-");
 
 // 创建目录
-[projectDir, slidesDir, outputDir].forEach(dir => {
+[projectDir, slidesDir, htmlDir, outputDir].forEach(dir => {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
     console.log(`📁 创建目录: ${dir}`);
@@ -213,5 +233,5 @@ console.log(`  1. 编辑 slides/theme.js — 选择配色主题`);
 console.log(`  2. 编辑 slides/slide_01.js, slide_02.js — 修改内容`);
 console.log(`  3. 添加更多 slide_03.js, slide_04.js ...`);
 console.log(`  4. 运行编译:`);
-console.log(`     node scripts/compile.js --dir ${path.join(projectDir, "slides")} --out ${path.join(projectDir, "output", "deck.pptx")}`);
+console.log(`     node scripts/compile.js --dir ${path.join(projectDir, "slides")} --out ${path.join(projectDir, "output", `${outputSlug}.pptx`)}`);
 console.log("━".repeat(50));

@@ -1,51 +1,8 @@
-name: pptx-design
-description: 专业的PPT内容策划与生成助理,支持HTML预览和可编辑PPTX输出,擅长内容策划、视觉设计、图表生成
-version: "3.0.0"
-author: huibao
-tags: [ppt, pptx, presentation, planning, visualization]
+interface:
+  display_name: "PPTX Design"
+  short_description: "Plan, design, and export HTML or editable PPTX decks"
+  brand_color: "#006D9A"
+  default_prompt: "Use $pptx-design to create an editable business presentation deck."
 
-instructions_file: SKILL.md
-
-tools:
-  - name: node
-    description: Run Node.js scripts for PPTX compilation
-  - name: bash
-    description: Execute shell commands
-
-file_contexts:
-  - path: SKILL.md
-    description: Main skill definition with dual-mode (HTML/PPTX) workflow
-  - path: references/design-system-pptx.md
-    description: 18 color palettes, 4 style recipes, typography and spacing system
-  - path: references/slide-types-pptx.md
-    description: 11 slide types with PptxGenJS code patterns
-  - path: references/pptxgenjs-guide.md
-    description: Complete PptxGenJS API reference with pitfalls
-  - path: references/qa-checklist.md
-    description: PPTX quality assurance checklist
-  - path: references/basic-layout-variants.md
-    description: 11 base slide types with layout variants
-  - path: references/layouts.md
-    description: Extended 31-layout catalog
-  - path: references/components.md
-    description: JSON component schema examples
-  - path: references/animations.md
-    description: CSS and Canvas FX animation catalog (HTML mode)
-  - path: scripts/compile.js
-    description: PPTX compiler: per-slide JS to .pptx
-  - path: scripts/base-template.js
-    description: Base template mapper: HTML template to PptxGenJS
-  - path: scripts/init_project.js
-    description: Project scaffolding script
-
-triggers:
-  - user wants to create a presentation or PPT
-  - user mentions PPTX, PowerPoint, slides, deck
-  - user asks for PPT content planning or design
-  - user asks for Chinese business presentation generation
-
-output_modes:
-  - name: html
-    description: Single-page HTML files with embedded deck.json for web preview
-  - name: pptx
-    description: Editable .pptx files compiled via PptxGenJS with base template overlay
+policy:
+  allow_implicit_invocation: true
