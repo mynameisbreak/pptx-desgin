@@ -108,7 +108,7 @@ Options:
   --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
   --text-y-nudge <px>         Shift editable text vertically in source pixels. Default: 0
   --no-module-screenshots     Use one full-slide screenshot layer only.
-  --native-tables             Convert HTML tables to editable native PPT tables.
+  --visual-tables             Keep HTML tables as visual screenshots.
   --no-text                   Do not add editable text overlays.
   --keep-assets               Keep temporary screenshot assets beside the output.
   --no-validate               Skip post-export PPTX validation.
@@ -133,7 +133,7 @@ function parseArgs() {
     textXNudge: 0,
     textYNudge: 0,
     moduleScreenshots: true,
-    nativeTables: false,
+    nativeTables: true,
     editableText: true,
     keepAssets: false,
     validate: true,
@@ -191,6 +191,8 @@ function parseArgs() {
       opts.moduleScreenshots = false;
     } else if (key === "--native-tables") {
       opts.nativeTables = true;
+    } else if (key === "--visual-tables") {
+      opts.nativeTables = false;
     } else if (key === "--no-text") {
       opts.editableText = false;
     } else if (key === "--keep-assets") {

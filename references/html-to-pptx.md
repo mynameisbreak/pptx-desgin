@@ -55,7 +55,7 @@ the screenshot and recreated as editable PPT text boxes above the visual layer.
 The converter must not use a full-slide content screenshot as the final result. By default it does not create
 a full-slide screenshot layer. If a page background or decorative band must be rasterized, mark only that
 background element with `data-ppt-background`; content modules are captured separately or recreated as native
-PPT objects. HTML tables default to visual component screenshots so CSS styling is preserved.
+PPT objects. HTML tables are converted to native PPT tables by default.
 
 Unmarked visual divs are also auto-captured when they have their own background, border, shadow, border radius,
 pseudo-element decoration, image, SVG, or canvas. Pure layout wrappers are skipped. Use `data-ppt-no-snapshot`
@@ -83,7 +83,7 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
 Useful flags:
 
 - `--no-module-screenshots`: intentionally use a single full-slide visual layer.
-- `--native-tables`: convert HTML tables to editable native PPT tables; use only when editability matters more than exact CSS styling.
+- `--visual-tables`: keep HTML tables as visual screenshots; use only when exact CSS styling matters more than editability.
 - `--no-text`: export visual screenshots only.
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.

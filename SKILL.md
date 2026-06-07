@@ -139,7 +139,7 @@ Important:
 - Do not export content as a full-slide screenshot. By default the converter does not create a full-slide screenshot layer; content cards, panels, charts, image blocks, and other visual modules are captured as separate layers or recreated with native PPT objects.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
 - Screenshots must not contain text. The converter hides DOM text before capturing background and module images, then redraws text as editable PPT text boxes.
-- HTML `table` elements default to visual component screenshots so CSS table styling is preserved. Use `--native-tables` only when editable native PPT tables are more important than exact styling.
+- HTML `table` elements must be converted to native PPT tables by default. Use `--visual-tables` only for exceptional cases where exact CSS styling matters more than table editability.
 - Mark visual modules with `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` when automatic component detection is not enough.
 - Visual divs with their own background, border, shadow, radius, pseudo-element decoration, image, SVG, or canvas are auto-captured as component layers. Use `data-ppt-no-snapshot` to exclude a visual element.
 - Mark non-editable text/icons with `data-ppt-no-edit`.
