@@ -77,6 +77,7 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --slide-selector ".slide" \
   --snapshot-selector "[data-ppt-component]" \
   --background-selector "[data-ppt-background]" \
+  --template-pptx monthly-report-template.pptx \
   --width 1600 --height 900
 ```
 
@@ -84,6 +85,7 @@ Useful flags:
 
 - `--no-module-screenshots`: intentionally use a single full-slide visual layer.
 - `--visual-tables`: keep HTML tables as visual screenshots; use only when exact CSS styling matters more than editability.
+- `--template-pptx <path>`: read the target deck's slide size and export with the same canvas, preventing PowerPoint/WPS from shrinking copied content.
 - `--no-text`: export visual screenshots only.
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
@@ -92,8 +94,9 @@ Useful flags:
 ## Practical Rules
 
 - Build HTML slides at a stable 16:9 size, such as `1600x900`, `1280x720`, or `1920x1080`.
-- The exported PPTX uses a `10 x 5.625` inch 16:9 canvas, matching the existing monthly-report templates.
-  This avoids PowerPoint/WPS scaling editable text smaller when copied between decks with that page size.
+- The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When copying into an existing deck,
+  pass `--template-pptx <target.pptx>` so the output matches that deck's exact slide size and avoids
+  PowerPoint/WPS scaling copied content smaller.
 - Pass `--width` and `--height` that match the CSS slide size. Font sizes are scaled from the slide's
   measured pixel size to this PPTX canvas, so mismatched viewport sizes will cause
   editable text to drift from the screenshot layer.

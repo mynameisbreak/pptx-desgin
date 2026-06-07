@@ -24,8 +24,8 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const pptxgen = require("pptxgenjs");
 
-const SLIDE_W_IN = 10;
-const SLIDE_H_IN = 5.625;
+let SLIDE_W_IN = 10;
+let SLIDE_H_IN = 5.625;
 const PPTX_EMU_PER_IN = 914400;
 const USER_CWD = process.env.INIT_CWD || process.cwd();
 
@@ -103,6 +103,7 @@ Options:
   --height <px>               Browser viewport height. Default: 900
   --settle <ms>               Wait after loading. Default: 300
   --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
+  --template-pptx <path>      Match output slide size to an existing PPTX.
   --title <title>             PPTX document title.
   --font-scale <number>       Scale editable text font sizes. Default: 1
   --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
@@ -128,6 +129,7 @@ function parseArgs() {
     height: 900,
     settleMs: 300,
     browserChannel: "",
+    templatePptx: "",
     title: "",
     fontScale: 1,
     textXNudge: 0,
@@ -174,6 +176,9 @@ function parseArgs() {
       i++;
     } else if (key === "--browser-channel" && next) {
       opts.browserChannel = next;
+      i++;
+    } else if (key === "--template-pptx" && next) {
+      opts.templatePptx = next;
       i++;
     } else if (key === "--title" && next) {
       opts.title = next;
@@ -240,6 +245,28 @@ function inputToUrl(input) {
     throw new Error(`HTML input not found: ${resolved}`);
   }
   return pathToFileURL(resolved).href;
+}
+
+async function applyTemplateSlideSize(templatePath) {
+  if (!templatePath) return;
+  const resolved = resolveUserPath(templatePath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Template PPTX not found: ${resolved}`);
+  }
+
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(fs.readFileSync(resolved));
+  const presentationName = Object.keys(zip.files)
+    .find(fileName => fileName.replace(/\\/g, "/").toLowerCase() === "ppt/presentation.xml");
+  const presentation = presentationName ? zip.file(presentationName) : null;
+  if (!presentation) throw new Error(`Template PPTX is missing ppt/presentation.xml: ${resolved}`);
+
+  const xml = await presentation.async("string");
+  const sizeMatch = xml.match(/<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"[^>]*>/);
+  if (!sizeMatch) throw new Error(`Template PPTX is missing slide size: ${resolved}`);
+
+  SLIDE_W_IN = Number(sizeMatch[1]) / PPTX_EMU_PER_IN;
+  SLIDE_H_IN = Number(sizeMatch[2]) / PPTX_EMU_PER_IN;
 }
 
 function ensureDir(filePath) {
@@ -1094,6 +1121,7 @@ async function convert() {
   const { chromium } = requirePlaywright();
   const outputPath = resolveUserPath(opts.out);
   const inputUrl = inputToUrl(opts.html);
+  await applyTemplateSlideSize(opts.templatePptx);
   ensureDir(outputPath);
   const assetsDir = tempDirFor(outputPath);
   const summary = {
@@ -1108,6 +1136,7 @@ async function convert() {
   console.log("HTML to PPTX converter");
   console.log(`Input:  ${inputUrl}`);
   console.log(`Output: ${outputPath}`);
+  console.log(`Canvas: ${SLIDE_W_IN.toFixed(3)} x ${SLIDE_H_IN.toFixed(3)} in`);
 
   const browser = await launchBrowser(chromium, opts.browserChannel || "");
 

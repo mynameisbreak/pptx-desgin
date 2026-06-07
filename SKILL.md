@@ -134,7 +134,7 @@ npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --
 
 Important:
 
-- The exported PPTX uses a `10 x 5.625` inch 16:9 canvas to match the existing monthly-report templates and prevent PowerPoint/WPS from shrinking objects when copied between decks.
+- The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When content will be copied into an existing deck, pass `--template-pptx <target.pptx>` so the output canvas exactly matches the target and PowerPoint/WPS does not shrink copied objects.
 - Pass `--width` and `--height` that match the CSS slide size.
 - Do not export content as a full-slide screenshot. By default the converter does not create a full-slide screenshot layer; content cards, panels, charts, image blocks, and other visual modules are captured as separate layers or recreated with native PPT objects.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
