@@ -1,0 +1,126 @@
+# PPTX Design
+
+PPT 演示文稿设计工具集。支持从内容策划到 HTML 预览、再到可编辑 PPTX 文件的完整工作流，适合快速生成结构化、视觉统一的专业演示文稿。
+
+## 核心特性
+
+- **多种输出模式**：支持 HTML 预览、原生可编辑 PPTX、HTML-to-PPTX 高保真转换三种模式
+- **品牌设计系统**：内置完整的设计规范（色板、字体、间距、版式），确保演示文稿视觉一致
+- **HTML-to-PPTX 转换**：自动将复杂 CSS 布局（卡片、阴影、SVG、图表）截图为视觉图层，并叠加可编辑文字
+- **自动化工具链**：项目初始化、编译打包、导出转换一键完成
+
+## 输出模式
+
+| 用户意图 | 推荐模式 |
+|---|---|
+| 需要 PPTX / PowerPoint / 可编辑文件 | 原生可编辑 PPTX |
+| 快速预览 / 网页展示 | HTML 预览 |
+| 复杂 CSS 视觉设计需转为 PPTX | HTML-to-PPTX |
+| 仅需内容策划 | 先出内容大纲，再选输出格式 |
+
+## 安装
+
+```bash
+# 安装 Node 依赖
+npm --prefix scripts install
+
+# 如需 HTML-to-PPTX 功能，安装 Playwright Chromium
+npx --prefix scripts playwright install chromium
+```
+
+## 快速开始
+
+### 1. 初始化项目
+
+```bash
+node scripts/init_project.js my-presentation
+```
+
+### 2. 编写内容
+
+编辑 `my-presentation/deck.json`，定义幻灯片的内容、类型和布局。
+
+### 3. 生成幻灯片
+
+在 `my-presentation/slides/` 下为每页创建 `slide_NN.js` 文件，定义布局和样式。
+
+### 4. 编译输出
+
+```bash
+# 编译为 PPTX
+node scripts/compile.js --dir my-presentation/slides --out my-presentation/output/my-presentation.pptx
+
+# HTML-to-PPTX 转换
+npm --prefix scripts run html-to-pptx -- \
+  --html my-presentation/html/deck.html \
+  --out my-presentation/output/my-presentation.pptx \
+  --width 960 --height 540
+```
+
+## 项目结构
+
+```text
+my-presentation/
+├── deck.json                 # 内容数据源（事实来源）
+├── slides/
+│   ├── theme.js              # 主题配置（色板、字体、间距）
+│   ├── slide_01.js           # 第 1 页
+│   ├── slide_02.js           # 第 2 页
+│   └── ...
+├── html/
+│   └── deck.html             # HTML 预览文件
+└── output/
+    ├── my-presentation.pptx  # 最终 PPTX 文件
+    └── my-presentation.html  # 最终 HTML 文件
+```
+
+## 技术细节
+
+### 画布规格
+
+- 使用 PowerPoint `LAYOUT_16x9` 坐标：`10 × 5.625` 英寸
+- 安全边距：左右 `0.5`、顶部 `0.5`、底部 `0.4` 英寸
+- HTML 画布推荐 `960 × 540`（20px ≈ 15pt）
+
+### 字体规范
+
+| 元素 | 字号 |
+|---|---:|
+| 封面标题 | 44-60 pt |
+| 页面标题 | 28-36 pt |
+| 章节标题 | 18-24 pt |
+| 正文 | 14-16 pt |
+| 注释/来源 | 10-12 pt |
+| 大数字 | 60-96 pt |
+
+### HTML-to-PPTX 转换要点
+
+- 视觉模块（卡片、面板、图表）自动截图为独立图层
+- 文字始终以可编辑文本框形式叠加，不会被截图
+- HTML `<table>` 默认转为原生 PPT 表格
+- 使用 `data-ppt-component`、`data-ppt-text`、`data-ppt-no-edit` 等属性精细控制转换行为
+
+## 内容设计原则
+
+- **金字塔结构**：先结论，再分组支撑
+- **每页一信息**：标题写结论性主张，不写泛泛标签
+- **要点精简**：每页不超过 5 条要点，每条简短
+- **视觉证据**：优先使用图表、表格、图标等可视化方式
+- **字体克制**：全稿最多 2 种字体，3 种以内辅助色
+
+## 参考文档
+
+| 文档 | 说明 |
+|---|---|
+| `references/design-system-pptx.md` | 色板、字体、间距和样式配方 |
+| `references/basic-layout-variants.md` | 基础版式变体 |
+| `references/slide-types-pptx.md` | PptxGenJS 常见页面类型模板 |
+| `references/pptxgenjs-guide.md` | PptxGenJS API 详解与踩坑 |
+| `references/components.md` | deck.json 组件 Schema |
+| `references/layouts.md` | 扩展 Web 风格版式目录 |
+| `references/html-to-pptx.md` | HTML-to-PPTX 转换详细指南 |
+| `references/qa-checklist.md` | 最终校验清单 |
+
+## 许可证
+
+MIT
