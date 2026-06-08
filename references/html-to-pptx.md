@@ -65,10 +65,15 @@ on any visual element that should not become a screenshot layer.
 
 - Add `data-ppt-text` to force an element to become editable PPT text.
 - Add `data-ppt-no-edit` or `data-ppt-no-text` to exclude an element from editable overlays.
+- Add `data-pptx-merge="true"` to a wrapper when multiple child paragraphs/headings should become one editable PPT text box. The converter uses the wrapper box and merges descendant `h1`-`h6`, `p`, `li`, `blockquote`, `figcaption`, and `small` text into one rich-text frame with line breaks.
 - Use `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` on any div/card/chart/icon cluster
   that should become a separate image layer in PPT.
 - Use normal `<table>` markup for tabular content. The converter reads rows, cells, approximate column widths,
   row heights, font styles, fills, and alignment, then outputs a native PPT table.
+- Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots. The converter logs each placeholder's PPT coordinates during export so a follow-up native PPT pass can add charts or other objects at the same location.
+- Use semantic `<ul>/<ol><li>...</li></ul/ol>` for lists. Standalone `<li>` elements are exported with native PPT bullet or numbering options. Do not type manual bullet characters such as `•`, `-`, or `*`; `--strict-authoring` rejects those outside real `<li>` elements.
+- CSS `text-transform: uppercase | lowercase | capitalize` is applied to editable text overlays, including inline rich-text runs and native table text.
+- Basic rotated text is supported for `transform: rotate(...)`, CSS matrix transforms, and `writing-mode: vertical-rl | vertical-lr`; the converter maps the computed angle to the PPT text box `rotate` option. Keep rotated text blocks simple and verify alignment after export.
 
 ## Options
 
@@ -78,7 +83,8 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --snapshot-selector "[data-ppt-component]" \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
-  --width 960 --height 540
+  --width 960 --height 540 \
+  --strict-authoring
 ```
 
 Useful flags:
@@ -90,6 +96,25 @@ Useful flags:
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
 - `--no-validate`: skip post-export PPTX validation.
+- `--strict-authoring`: fail early when HTML contains authoring patterns that do not convert cleanly, including slide overflow, unwrapped text in layout containers, visual styling directly on text tags, manual bullet symbols, `background-image` on layout divs, invalid nested `data-pptx-merge`, or empty merge containers.
+
+## Node API
+
+The converter can also be composed from another build script:
+
+```js
+const { convert } = require("./scripts/html-to-pptx");
+
+await convert({
+  html: "deck.html",
+  out: "output/deck.pptx",
+  width: 960,
+  height: 540,
+  strictAuthoring: true,
+});
+```
+
+`convert()` keeps the same defaults as the CLI and returns a summary with slide, module, table, text, placeholder, font, output path, and file-size fields.
 
 ## Practical Rules
 
@@ -120,3 +145,22 @@ Useful flags:
 - Put `data-ppt-component` on cards, charts, icon groups, complex shapes, and decorative modules.
 - Keep important text in normal DOM text elements (`h1`, `p`, `span`, `li`, etc.) so it can be recreated as editable PPT text.
 - For exact text grouping, mark the preferred element with `data-ppt-text`.
+- For editable multi-paragraph cards, mark the card body with `data-pptx-merge="true"` and keep text in semantic child tags:
+
+```html
+<div class="summary-card" data-ppt-component>
+  <div class="summary-copy" data-pptx-merge="true">
+    <h2>维修资金使用保持可控</h2>
+    <p>5月完成3项审批，重点风险集中在材料补充。</p>
+    <p><strong>下一步：</strong>推动2个项目进入公示。</p>
+  </div>
+</div>
+```
+
+- Use placeholders when a visual HTML layout reserves space for a later native chart:
+
+```html
+<div class="chart-frame placeholder" id="completion-trend"></div>
+```
+
+The export log prints the placeholder id and `x/y/w/h` in PPT inches.
