@@ -4,7 +4,8 @@
   "description": "PPTX compilation scripts for ppt-design skill",
   "scripts": {
     "compile": "node compile.js",
-    "html-to-pptx": "node html-to-pptx.js"
+    "html-to-pptx": "node html-to-pptx.js",
+    "audit-pptx": "node audit-pptx.js"
   },
   "dependencies": {
     "jszip": "^3.10.1",

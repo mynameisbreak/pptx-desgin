@@ -7,7 +7,7 @@ the computed HTML position, color, font, size, weight, and alignment.
 ## Command
 
 ```bash
-npm --prefix scripts run html-to-pptx -- --html path/to/deck.html --out output/deck.pptx --width 960 --height 540
+npm --prefix scripts run html-to-pptx -- --html path/to/deck.html --out output/deck.pptx --width 1280 --height 720
 ```
 
 If Playwright is not installed yet:
@@ -83,7 +83,7 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --snapshot-selector "[data-ppt-component]" \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
-  --width 960 --height 540 \
+  --width 1280 --height 720 \
   --strict-authoring
 ```
 
@@ -118,15 +118,15 @@ await convert({
 
 ## Practical Rules
 
-- Build PPTX-bound HTML slides at a stable `960x540` 16:9 size by default. This maps
-  CSS pixels to PowerPoint points cleanly on the default `10 x 5.625` inch canvas:
-  `20px` becomes about `15pt`, `16px` becomes about `12pt`, and `14px` becomes about
-  `10.5pt`.
+- Build PPTX-bound HTML slides at a stable `1280x720` 16:9 size by default. This maps
+  CSS pixels to PowerPoint points cleanly on the default standard wide `13.333 x 7.5`
+  inch canvas: `20px` becomes about `15pt`, `16px` becomes about `12pt`, and `14px`
+  becomes about `10.5pt`.
 - Larger preview canvases are acceptable only if font sizes are scaled with the canvas:
-  on `1280x720`, multiply the `960x540` CSS font sizes by `1.333`; on `1600x900`,
-  multiply by `1.667`; on `1920x1080`, multiply by `2`. Otherwise editable PPT text
-  will export with smaller point sizes even if the browser preview looks correct.
-- The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When copying into an existing deck,
+  on `1920x1080`, multiply the `1280x720` CSS font sizes by `1.5` or export with
+  `--font-scale 1.5`. Otherwise editable PPT text will export with smaller point
+  sizes even if the browser preview looks correct.
+- The exported PPTX defaults to a standard wide `13.333 x 7.5` inch 16:9 canvas. When copying into a non-standard existing deck,
   pass `--template-pptx <target.pptx>` so the output matches that deck's exact slide size and avoids
   PowerPoint/WPS scaling copied content smaller.
 - Pass `--width` and `--height` that match the CSS slide size. Font sizes are scaled from the slide's

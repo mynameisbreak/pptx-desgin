@@ -24,8 +24,8 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const pptxgen = require("pptxgenjs");
 
-const DEFAULT_SLIDE_W_IN = 10;
-const DEFAULT_SLIDE_H_IN = 5.625;
+const DEFAULT_SLIDE_W_IN = 40 / 3;
+const DEFAULT_SLIDE_H_IN = 7.5;
 let SLIDE_W_IN = DEFAULT_SLIDE_W_IN;
 let SLIDE_H_IN = DEFAULT_SLIDE_H_IN;
 const PPTX_EMU_PER_IN = 914400;
@@ -101,8 +101,8 @@ Options:
   --snapshot-selector <css>   Module/div screenshot selector.
   --background-selector <css> Optional background-only screenshot selector.
   --text-selector <css>       Editable text selector.
-  --width <px>                Browser viewport width. Default: 960
-  --height <px>               Browser viewport height. Default: 540
+  --width <px>                Browser viewport width. Default: 1280
+  --height <px>               Browser viewport height. Default: 720
   --settle <ms>               Wait after loading. Default: 300
   --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
   --template-pptx <path>      Match output slide size to an existing PPTX.
@@ -204,8 +204,8 @@ function defaultOptions() {
     snapshotSelector: DEFAULT_SNAPSHOT_SELECTOR,
     backgroundSelector: DEFAULT_BACKGROUND_SELECTOR,
     textSelector: DEFAULT_TEXT_SELECTOR,
-    width: 960,
-    height: 540,
+    width: 1280,
+    height: 720,
     settleMs: 300,
     browserChannel: "",
     templatePptx: "",
@@ -227,8 +227,8 @@ function validateOptions(opts, printUsage = false) {
     if (printUsage) usage();
     throw new Error("Missing required --html argument.");
   }
-  if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 960;
-  if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 540;
+  if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 1280;
+  if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 720;
   if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 300;
   if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
   if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;

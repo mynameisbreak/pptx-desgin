@@ -54,7 +54,10 @@ node scripts/compile.js --dir my-presentation/slides --out my-presentation/outpu
 npm --prefix scripts run html-to-pptx -- \
   --html my-presentation/html/deck.html \
   --out my-presentation/output/my-presentation.pptx \
-  --width 960 --height 540
+  --width 1280 --height 720
+
+# 复制兼容与交付审计
+npm --prefix scripts run audit-pptx -- my-presentation/output/my-presentation.pptx
 ```
 
 ## 项目结构
@@ -78,9 +81,9 @@ my-presentation/
 
 ### 画布规格
 
-- 使用 PowerPoint `LAYOUT_16x9` 坐标：`10 × 5.625` 英寸
+- JS 源文件兼容旧 `10 × 5.625` 英寸坐标，编译器自动放大并输出标准宽屏 `13.333 × 7.5` 英寸 PPTX
 - 安全边距：左右 `0.5`、顶部 `0.5`、底部 `0.4` 英寸
-- HTML 画布推荐 `960 × 540`（20px ≈ 15pt）
+- HTML 转 PPTX 画布推荐 `1280 × 720`（20px ≈ 15pt）
 
 ### 字体规范
 
@@ -120,6 +123,7 @@ my-presentation/
 | `references/layouts.md` | 扩展 Web 风格版式目录 |
 | `references/html-to-pptx.md` | HTML-to-PPTX 转换详细指南 |
 | `references/qa-checklist.md` | 最终校验清单 |
+| `references/quality-gates-huashu.md` | Huashu 风格的复制兼容、品牌组件、反 slop 与交付评审门禁 |
 
 ## 许可证
 

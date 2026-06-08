@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+
+const fs = require("fs");
+const path = require("path");
+const JSZip = require("jszip");
+
+const EMU_PER_IN = 914400;
+const USER_CWD = process.env.INIT_CWD || process.cwd();
+const DEFAULTS = {
+  expectedWidth: 40 / 3,
+  expectedHeight: 7.5,
+  minFont: 10,
+  preferredMinFont: 12,
+  strict: false,
+};
+
+function usage() {
+  console.log(`
+Usage:
+  node scripts/audit-pptx.js <file.pptx> [--strict]
+
+Options:
+  --expected-width <in>       Default: 13.333
+  --expected-height <in>      Default: 7.5
+  --min-font <pt>             Hard minimum. Default: 10
+  --preferred-min-font <pt>   Warning threshold. Default: 12
+  --strict                    Exit non-zero on warnings as well as errors.
+`);
+}
+
+function parseArgs() {
+  const args = process.argv.slice(2);
+  const opts = { ...DEFAULTS, file: "" };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const next = args[i + 1];
+    if (arg === "--help" || arg === "-h") {
+      usage();
+      process.exit(0);
+    } else if (arg === "--strict") {
+      opts.strict = true;
+    } else if (arg === "--expected-width" && next) {
+      opts.expectedWidth = Number(next);
+      i++;
+    } else if (arg === "--expected-height" && next) {
+      opts.expectedHeight = Number(next);
+      i++;
+    } else if (arg === "--min-font" && next) {
+      opts.minFont = Number(next);
+      i++;
+    } else if (arg === "--preferred-min-font" && next) {
+      opts.preferredMinFont = Number(next);
+      i++;
+    } else if (!opts.file) {
+      opts.file = arg;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  if (!opts.file) {
+    usage();
+    throw new Error("Missing PPTX file path.");
+  }
+  return opts;
+}
+
+function relRound(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+function readRequired(zip, fileName) {
+  const file = zip.file(fileName);
+  if (!file) throw new Error(`PPTX is missing ${fileName}`);
+  return file.async("string");
+}
+
+function slideNumber(fileName) {
+  const match = fileName.match(/slide(\d+)\.xml$/);
+  return match ? Number(match[1]) : 0;
+}
+
+function extractFontSizes(xml) {
+  return Array.from(xml.matchAll(/<a:rPr\b[^>]*\bsz="(\d+)"/g))
+    .map(match => Number(match[1]) / 100);
+}
+
+function classifySlide(xml) {
+  const textRuns = (xml.match(/<a:t>/g) || []).length;
+  const pics = (xml.match(/<p:pic\b/g) || []).length;
+  const tables = (xml.match(/<a:tbl\b/g) || []).length;
+  const noAutofit = (xml.match(/<a:noAutofit\/>/g) || []).length;
+  const normAutofit = (xml.match(/<a:normAutofit\b/g) || []).length;
+  const spAutoFit = (xml.match(/<a:spAutoFit\/>/g) || []).length;
+  return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit };
+}
+
+async function audit(opts) {
+  const resolved = path.isAbsolute(opts.file) ? opts.file : path.resolve(USER_CWD, opts.file);
+  if (!fs.existsSync(resolved)) throw new Error(`File not found: ${resolved}`);
+
+  const zip = await JSZip.loadAsync(fs.readFileSync(resolved));
+  const issues = [];
+  const warnings = [];
+  const presentationXml = await readRequired(zip, "ppt/presentation.xml");
+  const sizeMatch = presentationXml.match(/<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/);
+  if (!sizeMatch) throw new Error("PPTX is missing presentation slide size.");
+
+  const widthIn = Number(sizeMatch[1]) / EMU_PER_IN;
+  const heightIn = Number(sizeMatch[2]) / EMU_PER_IN;
+  const widthDelta = Math.abs(widthIn - opts.expectedWidth);
+  const heightDelta = Math.abs(heightIn - opts.expectedHeight);
+  if (widthDelta > 0.01 || heightDelta > 0.01) {
+    issues.push(
+      `Slide size is ${relRound(widthIn)} x ${relRound(heightIn)} in; expected ${relRound(opts.expectedWidth)} x ${relRound(opts.expectedHeight)} in.`
+    );
+  }
+
+  const slideFiles = Object.keys(zip.files)
+    .filter(fileName => /^ppt\/slides\/slide\d+\.xml$/.test(fileName))
+    .sort((a, b) => slideNumber(a) - slideNumber(b));
+  if (slideFiles.length === 0) issues.push("No slide XML files found.");
+
+  let totalTextRuns = 0;
+  let totalPictures = 0;
+  let totalTables = 0;
+  let totalNoAutofit = 0;
+  let totalNormAutofit = 0;
+  let totalSpAutoFit = 0;
+  const fontSizes = [];
+  const rasterOnlySlides = [];
+  const autofitSlides = [];
+
+  for (const slideFile of slideFiles) {
+    const xml = await zip.file(slideFile).async("string");
+    const slideStats = classifySlide(xml);
+    const sizes = extractFontSizes(xml);
+    fontSizes.push(...sizes);
+    totalTextRuns += slideStats.textRuns;
+    totalPictures += slideStats.pics;
+    totalTables += slideStats.tables;
+    totalNoAutofit += slideStats.noAutofit;
+    totalNormAutofit += slideStats.normAutofit;
+    totalSpAutoFit += slideStats.spAutoFit;
+    if (slideStats.textRuns === 0 && slideStats.pics > 0) rasterOnlySlides.push(slideNumber(slideFile));
+    if (slideStats.normAutofit > 0 || slideStats.spAutoFit > 0) autofitSlides.push(slideNumber(slideFile));
+  }
+
+  const sortedFonts = [...fontSizes].sort((a, b) => a - b);
+  const belowMin = fontSizes.filter(size => size < opts.minFont);
+  const belowPreferred = fontSizes.filter(size => size < opts.preferredMinFont);
+  if (belowMin.length > 0) {
+    issues.push(`${belowMin.length} text runs are below ${opts.minFont}pt. Minimum observed: ${sortedFonts[0]}pt.`);
+  } else if (belowPreferred.length > 0) {
+    warnings.push(`${belowPreferred.length} text runs are below preferred ${opts.preferredMinFont}pt. Minimum observed: ${sortedFonts[0]}pt.`);
+  }
+
+  if (totalTextRuns > 0 && totalNoAutofit === 0) {
+    warnings.push("Editable text exists, but no <a:noAutofit/> markers were found.");
+  }
+  if (autofitSlides.length > 0) {
+    issues.push(`Autofit markers found on slide(s): ${autofitSlides.join(", ")}.`);
+  }
+  if (rasterOnlySlides.length > 0) {
+    warnings.push(`Slide(s) appear raster-only with pictures but no editable text: ${rasterOnlySlides.join(", ")}.`);
+  }
+
+  const summary = {
+    file: resolved,
+    slideCount: slideFiles.length,
+    widthIn: relRound(widthIn),
+    heightIn: relRound(heightIn),
+    textRuns: totalTextRuns,
+    pictures: totalPictures,
+    tables: totalTables,
+    noAutofit: totalNoAutofit,
+    fontMin: sortedFonts.length ? sortedFonts[0] : 0,
+    fontMax: sortedFonts.length ? sortedFonts[sortedFonts.length - 1] : 0,
+    belowMin: belowMin.length,
+    belowPreferred: belowPreferred.length,
+    issues,
+    warnings,
+  };
+
+  return summary;
+}
+
+function printSummary(summary) {
+  console.log("PPTX Audit");
+  console.log(`File: ${summary.file}`);
+  console.log(`Slides: ${summary.slideCount}`);
+  console.log(`Canvas: ${summary.widthIn} x ${summary.heightIn} in`);
+  console.log(`Objects: text=${summary.textRuns} pictures=${summary.pictures} tables=${summary.tables} noAutofit=${summary.noAutofit}`);
+  console.log(`Fonts: ${summary.fontMin}-${summary.fontMax}pt; belowMin=${summary.belowMin}; belowPreferred=${summary.belowPreferred}`);
+  if (summary.issues.length > 0) {
+    console.log("\nErrors:");
+    summary.issues.forEach(issue => console.log(`- ${issue}`));
+  }
+  if (summary.warnings.length > 0) {
+    console.log("\nWarnings:");
+    summary.warnings.forEach(warning => console.log(`- ${warning}`));
+  }
+  if (summary.issues.length === 0 && summary.warnings.length === 0) {
+    console.log("\nResult: PASS");
+  } else if (summary.issues.length === 0) {
+    console.log("\nResult: PASS with warnings");
+  } else {
+    console.log("\nResult: FAIL");
+  }
+}
+
+if (require.main === module) {
+  (async () => {
+    const opts = parseArgs();
+    const summary = await audit(opts);
+    printSummary(summary);
+    if (summary.issues.length > 0 || (opts.strict && summary.warnings.length > 0)) {
+      process.exit(1);
+    }
+  })().catch(err => {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  });
+} else {
+  module.exports = { audit };
+}

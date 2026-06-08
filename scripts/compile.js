@@ -29,7 +29,13 @@
 const pptxgen = require("pptxgenjs");
 const fs = require("fs");
 const path = require("path");
+const JSZip = require("jszip");
 const { applyBaseTemplate } = require("./base-template");
+
+const SLIDE_W_IN = 40 / 3;
+const SLIDE_H_IN = 7.5;
+const LEGACY_W_IN = 10;
+const LEGACY_TO_WIDE_SCALE = SLIDE_W_IN / LEGACY_W_IN;
 
 // ─── 参数解析 ───
 function parseArgs() {
@@ -69,7 +75,110 @@ const DEFAULT_THEME = {
   blockGap: 0.4,
 };
 
+function scaleNumber(value, scale = LEGACY_TO_WIDE_SCALE) {
+  return Number.isFinite(value) ? value * scale : value;
+}
+
+function scaleMargin(value) {
+  if (Array.isArray(value)) return value.map(item => scaleNumber(item));
+  return scaleNumber(value);
+}
+
+function scaleTextRuns(runs) {
+  if (!Array.isArray(runs)) return runs;
+  return runs.map(run => ({
+    ...run,
+    options: run && run.options ? scaleOptions(run.options) : run.options,
+  }));
+}
+
+function scaleOptions(options) {
+  if (!options || typeof options !== "object") return options;
+  const scaled = { ...options };
+  ["x", "y", "w", "h", "r", "radius", "rectRadius"].forEach(key => {
+    if (key in scaled) scaled[key] = scaleNumber(scaled[key]);
+  });
+  if ("fontSize" in scaled) scaled.fontSize = scaleNumber(scaled.fontSize);
+  if ("lineSpacing" in scaled) scaled.lineSpacing = scaleNumber(scaled.lineSpacing);
+  if ("paraSpaceAfterPt" in scaled) scaled.paraSpaceAfterPt = scaleNumber(scaled.paraSpaceAfterPt);
+  if ("paraSpaceBeforePt" in scaled) scaled.paraSpaceBeforePt = scaleNumber(scaled.paraSpaceBeforePt);
+  if ("margin" in scaled) scaled.margin = scaleMargin(scaled.margin);
+  if (scaled.line && typeof scaled.line === "object") {
+    scaled.line = { ...scaled.line };
+    if ("width" in scaled.line) scaled.line.width = scaleNumber(scaled.line.width);
+    if ("pt" in scaled.line) scaled.line.pt = scaleNumber(scaled.line.pt);
+  }
+  if (scaled.border && typeof scaled.border === "object") {
+    scaled.border = { ...scaled.border };
+    if ("pt" in scaled.border) scaled.border.pt = scaleNumber(scaled.border.pt);
+  }
+  if (scaled.shadow && typeof scaled.shadow === "object") {
+    scaled.shadow = { ...scaled.shadow };
+    ["offset", "blur", "angle", "opacity"].forEach(key => {
+      if (key === "offset" || key === "blur") scaled.shadow[key] = scaleNumber(scaled.shadow[key]);
+    });
+  }
+  if (Array.isArray(scaled.colW)) scaled.colW = scaled.colW.map(item => scaleNumber(item));
+  if (Array.isArray(scaled.rowH)) scaled.rowH = scaled.rowH.map(item => scaleNumber(item));
+  if (scaled.bullet && typeof scaled.bullet === "object") {
+    scaled.bullet = { ...scaled.bullet };
+    if ("indent" in scaled.bullet) scaled.bullet.indent = scaleNumber(scaled.bullet.indent);
+    if ("hanging" in scaled.bullet) scaled.bullet.hanging = scaleNumber(scaled.bullet.hanging);
+  }
+  return scaled;
+}
+
+function wrapLegacyCoordinateSlide(slide) {
+  const methodNames = [
+    "addText",
+    "addImage",
+    "addShape",
+    "addTable",
+    "addChart",
+  ];
+
+  methodNames.forEach(name => {
+    if (typeof slide[name] !== "function") return;
+    const original = slide[name].bind(slide);
+    slide[name] = (...args) => {
+      if (name === "addText") {
+        return original(scaleTextRuns(args[0]) || args[0], scaleOptions(args[1]));
+      }
+      if (name === "addTable") {
+        const rows = Array.isArray(args[0])
+          ? args[0].map(row => Array.isArray(row)
+            ? row.map(cell => cell && typeof cell === "object" && cell.options
+              ? { ...cell, options: scaleOptions(cell.options) }
+              : cell)
+            : row)
+          : args[0];
+        return original(rows, scaleOptions(args[1]));
+      }
+      return original(...args.slice(0, -1), scaleOptions(args[args.length - 1]));
+    };
+  });
+
+  return slide;
+}
+
 // ─── 加载主题 ───
+async function patchPptxTextBehavior(outputPath) {
+  const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
+  const files = Object.keys(zip.files);
+  await Promise.all(files.map(async fileName => {
+    const file = zip.file(fileName);
+    if (!file || !/^ppt\/slides\/slide\d+\.xml$/.test(fileName)) return;
+    const xml = await file.async("string");
+    const patched = xml.replace(/<a:bodyPr([^>]*)>([\s\S]*?)<\/a:bodyPr>/g, (match, attrs, inner) => {
+      if (/<a:(?:noAutofit|normAutofit|spAutoFit)\b/.test(inner)) return match;
+      return `<a:bodyPr${attrs}>${inner}<a:noAutofit/></a:bodyPr>`;
+    });
+    zip.file(fileName, patched);
+  }));
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  fs.writeFileSync(outputPath, buffer);
+}
+
 function loadTheme(slidesDir) {
   const themePath = path.join(slidesDir, "theme.js");
   if (fs.existsSync(themePath)) {
@@ -146,7 +255,10 @@ function compile() {
 
   // 4. 创建演示文稿
   const pres = new pptxgen();
-  pres.layout = "LAYOUT_16x9";
+  pres.defineLayout({ name: "PPTX_DESIGN_WIDE", width: SLIDE_W_IN, height: SLIDE_H_IN });
+  pres.layout = "PPTX_DESIGN_WIDE";
+  const originalAddSlide = pres.addSlide.bind(pres);
+  pres.addSlide = (...args) => wrapLegacyCoordinateSlide(originalAddSlide(...args));
   pres.author = "ppt-design";
   pres.title = deck ? (deck.meta && deck.meta.title) || path.basename(outputPath, ".pptx") : path.basename(outputPath, ".pptx");
 
@@ -221,7 +333,8 @@ function compile() {
     fs.mkdirSync(outputDir, { recursive: true });
   }
 
-  pres.writeFile({ fileName: outputPath }).then(() => {
+  pres.writeFile({ fileName: outputPath }).then(async () => {
+    await patchPptxTextBehavior(outputPath);
     const stats = fs.statSync(outputPath);
     const sizeKB = (stats.size / 1024).toFixed(1);
     console.log("━".repeat(50));

@@ -82,6 +82,11 @@ node scripts/compile.js --dir <project-name>/slides --out <project-name>/output/
 ```
 
 7. Verify content and layout with [references/qa-checklist.md](references/qa-checklist.md).
+8. Run the copy-compatibility audit before delivery:
+
+```bash
+npm --prefix scripts run audit-pptx -- <project-name>/output/<project-name>.pptx
+```
 
 Slide file contract:
 
@@ -95,7 +100,7 @@ module.exports = function createSlide(pres, theme) {
 
 Required PPTX rules:
 
-- Use `LAYOUT_16x9` coordinates: `10 x 5.625` inches.
+- Source slide files use legacy `10 x 5.625` authoring coordinates for compatibility, but the compiler outputs standard wide `13.333 x 7.5` inch PPTX and scales objects automatically.
 - Keep content inside safe margins: left/right `0.5`, top `0.5`, bottom `0.4`.
 - Use colors without `#` in PptxGenJS options.
 - Use `theme` for colors, fonts, corner radius, and spacing.
@@ -118,17 +123,17 @@ Use HTML when the user wants a fast visual preview or web-style deck.
 HTML canvas rule:
 
 - Use a fixed 16:9 slide size. For HTML that will be converted to editable PPTX, prefer
-  `960 x 540` because `20px` maps to about `15pt` on a `10 x 5.625` inch PPT slide.
-  `1280 x 720`, `1600 x 900`, and `1920 x 1080` are acceptable for preview-only HTML,
-  but their CSS font sizes must be increased proportionally before PPTX conversion.
+  `1280 x 720` because `20px` maps to about `15pt` on a standard wide
+  `13.333 x 7.5` inch PPT slide.
+  `1920 x 1080` is acceptable for preview-only HTML, but CSS font sizes must be
+  increased by `1.5x` before PPTX conversion or exported with `--font-scale 1.5`.
 - Keep each slide in a visible `.slide`, `.ppt-slide`, `section`, or `[data-slide]` element.
 
 HTML-to-PPTX typography rule:
 
-- Treat CSS pixels as final PPT typography, not web typography. On a `10 x 5.625` inch
-  slide, `font-size: 20px` becomes `15pt` only when the HTML slide is `960 x 540`.
-  At `1280 x 720`, the same `20px` becomes `11.25pt`; at `1600 x 900`, it becomes
-  `9pt`. If using larger HTML canvases, scale CSS font sizes up by the same ratio.
+- Treat CSS pixels as final PPT typography, not web typography. On a standard wide
+  `13.333 x 7.5` inch slide, `font-size: 20px` becomes `15pt` when the HTML slide
+  is `1280 x 720`.
 - Keep converted body text at `14-16pt`, captions at `10-12pt`, page titles at
   `28-36pt`, and section headings at `18-24pt`. Do not rely on browser zoom or CSS
   transforms to make text look larger.
@@ -145,13 +150,13 @@ Read [references/html-to-pptx.md](references/html-to-pptx.md) before using this 
 Command:
 
 ```bash
-npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --out <project-name>/output/<project-name>.pptx --width 960 --height 540
+npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --out <project-name>/output/<project-name>.pptx --width 1280 --height 720
 ```
 
 Important:
 
-- The exported PPTX defaults to a `10 x 5.625` inch 16:9 canvas. When content will be copied into an existing deck, pass `--template-pptx <target.pptx>` so the output canvas exactly matches the target and PowerPoint/WPS does not shrink copied objects.
-- Pass `--width` and `--height` that match the CSS slide size. Prefer `960 x 540`
+- The exported PPTX defaults to a standard wide `13.333 x 7.5` inch 16:9 canvas. When content will be copied into a non-standard existing deck, pass `--template-pptx <target.pptx>` so the output canvas exactly matches the target and PowerPoint/WPS does not shrink copied objects.
+- Pass `--width` and `--height` that match the CSS slide size. Prefer `1280 x 720`
   for PPTX-bound HTML unless there is a specific reason to use a higher pixel canvas.
 - Do not export content as a full-slide screenshot. By default the converter does not create a full-slide screenshot layer; content cards, panels, charts, image blocks, and other visual modules are captured as separate layers or recreated with native PPT objects.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
@@ -166,12 +171,14 @@ Important:
 ## Content And Design Rules
 
 - Use pyramid structure: conclusion first, then grouped support points.
+- Follow [references/quality-gates-huashu.md](references/quality-gates-huashu.md) for copy compatibility, brand/component discipline, anti-slop checks, and delivery review.
 - Make every slide title a claim, not a generic label.
 - Keep one slide to one message.
 - Keep bullets to 5 or fewer; keep each bullet short.
 - Split dense content across slides instead of shrinking font below readable sizes.
 - Use visual evidence: chart, diagram, table, icon group, process, quote, or image.
 - Avoid decorative clutter and mixed icon libraries.
+- Do not invent fake stats, fake quotes, fake screenshots, fake project photos, or CSS/SVG stand-ins for real products and logos. Use real assets or honest placeholders.
 - Use no more than 2 font families and 3 supporting colors.
 
 Typography defaults:
@@ -198,12 +205,14 @@ Load only the files needed for the current task:
 - [references/animations.md](references/animations.md): HTML preview animation catalog.
 - [references/html-to-pptx.md](references/html-to-pptx.md): browser-rendered PPTX conversion.
 - [references/qa-checklist.md](references/qa-checklist.md): final verification checklist.
+- [references/quality-gates-huashu.md](references/quality-gates-huashu.md): Huashu-style A/C/D gates for copy compatibility, brand components, and delivery review.
 
 ## Validation
 
 Before declaring completion:
 
 - Run the relevant compile/export command.
+- Run `npm --prefix scripts run audit-pptx -- <output.pptx>` for PPTX outputs.
 - Confirm the output file exists and has non-trivial size.
 - Extract or inspect PPTX text when possible to catch missing content.
 - Visually inspect rendered slides when LibreOffice/PowerPoint or screenshot tools are available.
