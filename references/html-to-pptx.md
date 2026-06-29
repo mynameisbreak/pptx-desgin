@@ -98,6 +98,7 @@ Useful flags:
 - `--no-text`: export visual screenshots only.
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
+- `--debug-overlay`: write per-slide color-coded diagnostic PNGs beside the output. Each element is boxed by its decision: editable text (green), snapshot module (orange), background (blue), native table (purple), skipped `data-ppt-no-edit`/`aria-hidden` (red). Use it to see exactly which DOM element became which PPT layer.
 - `--no-validate`: skip post-export PPTX validation.
 - `--strict-authoring`: fail early when HTML contains authoring patterns that do not convert cleanly, including slide overflow, unwrapped text in layout containers, visual styling directly on text tags, manual bullet symbols, `background-image` on layout divs, invalid nested `data-pptx-merge`, or empty merge containers.
 
@@ -117,7 +118,17 @@ await convert({
 });
 ```
 
-`convert()` keeps the same defaults as the CLI and returns a summary with slide, module, table, text, placeholder, font, output path, and file-size fields.
+`convert()` keeps the same defaults as the CLI and returns a summary with slide, module, table, text, placeholder, font, output path, file-size, `manifestPath`, `textLiftRatio`, and `diagnosticsDir` fields.
+
+## Decision Manifest And Editability
+
+Every conversion writes `<output>.manifest.json` beside the PPTX. It is the reproducible record of how each element was routed, and it carries the editability metric:
+
+- `summary.textLiftRatio` — fraction of visible source text that was lifted as editable PPT text (`editableChars / (totalChars - skippedChars)`). Text intentionally excluded via `data-ppt-no-edit`/`data-ppt-no-text` is removed from the denominator, so the ratio measures "of the text that should be editable, how much actually became editable". A ratio near `1.0` is good; a low ratio means text is trapped in screenshot/background layers and will not be editable in PowerPoint.
+- `summary.byDecision` — element counts per decision: `editable-text`, `snapshot`, `background`, `native-table`, `skipped`.
+- `slides[].elements[]` — one entry per element with `decision`, `source` (short DOM descriptor), `locator` (relocatable `data-pptx-*` attribute), `reason`, source-px `rect`, and PPT-inch `pptRect`.
+
+`audit-pptx` reads this manifest automatically: it prints the authoritative text-lift ratio and warns when it falls below `--min-text-lift` (default `0.45`). When no manifest is present (e.g. a hand-authored or compile-generated PPTX), the audit falls back to a PPTX-side editable-character count and a `--raster-heavy-*` heuristic. See [references/quality-gates-huashu.md](quality-gates-huashu.md).
 
 ## Practical Rules
 

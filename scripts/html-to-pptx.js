@@ -117,6 +117,7 @@ Options:
   --no-text                   Do not add editable text overlays.
   --strict-authoring          Fail on HTML authoring patterns that do not convert cleanly.
   --keep-assets               Keep temporary screenshot assets beside the output.
+  --debug-overlay             Write per-slide color-coded diagnostic PNGs beside the output.
   --no-validate               Skip post-export PPTX validation.
 `);
 }
@@ -194,6 +195,8 @@ function parseArgs() {
       opts.strictAuthoring = true;
     } else if (key === "--keep-assets") {
       opts.keepAssets = true;
+    } else if (key === "--debug-overlay") {
+      opts.debugOverlay = true;
     } else if (key === "--no-validate") {
       opts.validate = false;
     } else {
@@ -228,6 +231,7 @@ function defaultOptions() {
     editableText: true,
     strictAuthoring: false,
     keepAssets: false,
+    debugOverlay: false,
     validate: true,
   };
 }
@@ -379,6 +383,20 @@ function clamp(value, min, max) {
 function clampSize(value, max) {
   if (max <= 0) return 0;
   return clamp(value, 0.01, max);
+}
+
+function round1(value) {
+  return Math.round(value * 10) / 10;
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+// Non-whitespace character count, matching the browser-side countChars metric
+// so the editable/denominator ratio stays consistent end to end.
+function nonSpaceChars(text) {
+  return String(text || "").replace(/\s+/g, "").length;
 }
 
 function slideScale(slideRect) {
@@ -595,6 +613,47 @@ async function analyzeSlide(page, index, opts) {
         return value.replace(/(^|[\s-])([^\s-])/g, (_match, prefix, first) => `${prefix}${first.toUpperCase()}`);
       }
       return value;
+    }
+
+    // Short, human-readable source locator for the decision manifest.
+    function descriptorFor(el) {
+      const tag = el.tagName.toLowerCase();
+      const id = el.id ? `#${el.id}` : "";
+      const cls = el.classList && el.classList.length ? `.${el.classList[0]}` : "";
+      const hints = [];
+      if (el.hasAttribute("data-ppt-component")) hints.push("[data-ppt-component]");
+      else if (el.hasAttribute("data-ppt-snapshot")) hints.push("[data-ppt-snapshot]");
+      else if (el.hasAttribute("data-ppt-module")) hints.push("[data-ppt-module]");
+      else if (el.hasAttribute("data-ppt-text")) hints.push("[data-ppt-text]");
+      else if (el.hasAttribute("data-ppt-background")) hints.push("[data-ppt-background]");
+      else if (el.hasAttribute("data-ppt-no-edit")) hints.push("[data-ppt-no-edit]");
+      else if (el.hasAttribute("data-ppt-no-text")) hints.push("[data-ppt-no-text]");
+      let descriptor = `${tag}${id}${cls}${hints.join("")}`;
+      if (descriptor.length > 48) descriptor = `${descriptor.slice(0, 47)}…`;
+      return descriptor;
+    }
+
+    // Count non-whitespace visible text characters. withinExcluded=true counts
+    // only text inside [data-ppt-no-edit]/[data-ppt-no-text] regions; false counts
+    // all other visible text. aria-hidden and non-rendered text are always skipped.
+    function countChars(rootEl, withinExcluded) {
+      let total = 0;
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, null);
+      let node = walker.nextNode();
+      while (node) {
+        const parent = node.parentElement;
+        if (parent &&
+            !/^(SCRIPT|STYLE|NOSCRIPT|TITLE|TEXTAREA|INPUT|SELECT)$/i.test(parent.tagName) &&
+            !parent.closest("[aria-hidden='true']")) {
+          const isExcluded = Boolean(parent.closest("[data-ppt-no-edit], [data-ppt-no-text]"));
+          if (withinExcluded === isExcluded) {
+            const text = (node.textContent || "").replace(/\s+/g, "");
+            if (text && visible(parent)) total += text.length;
+          }
+        }
+        node = walker.nextNode();
+      }
+      return total;
     }
 
     function rotationFromTransform(transform) {
@@ -873,6 +932,7 @@ async function analyzeSlide(page, index, opts) {
 
       return {
         index: tableIndex,
+        source: descriptorFor(tableEl),
         rect: tableRect,
         colWidths,
         rowHeights,
@@ -992,28 +1052,70 @@ async function analyzeSlide(page, index, opts) {
       const runs = isMerged ? blockRichTextRunsFor(el) : richTextRunsFor(el);
       return {
         text: applyTextTransform(textValue(el), style.textTransform),
+        source: descriptorFor(el),
+        locator: `data-pptx-text-index="${index}-${textIndex}"`,
         rect,
         runs,
         style,
         merged: isMerged,
         list: listInfoFor(el),
+        reason: el.hasAttribute("data-ppt-text") ? "data-ppt-text"
+          : isMerged ? "data-pptx-merge"
+          : "leaf text node",
       };
     }).filter(item => item.text && item.rect.width > 1 && item.rect.height > 1);
+
+    // Intentionally-excluded regions: feed the manifest and the debug overlay
+    // (red boxes) so authors can see what was skipped.
+    const skippedEls = Array.from(slide.querySelectorAll("[data-ppt-no-edit], [data-ppt-no-text], [aria-hidden='true']"))
+      .filter(el => visible(el) && el !== slide);
+    const skippedRoots = skippedEls.filter(el => !skippedEls.some(other => other !== el && other.contains(el)));
+    const skipped = skippedRoots.map(el => {
+      let reason = "data-ppt-no-edit";
+      if (el.hasAttribute("aria-hidden")) reason = "aria-hidden";
+      else if (el.hasAttribute("data-ppt-no-text")) reason = "data-ppt-no-text";
+      return { source: descriptorFor(el), rect: rectFor(el), reason };
+    });
+
+    // DOM-truth character counts for the editability (text-lift) metric.
+    // editableChars uses the SAME countChars helper as the denominator, so the
+    // numerator is a consistent subset and the ratio stays in [0,1] by
+    // construction, rather than relying on a clamp to hide a counting mismatch.
+    const totalVisibleChars = countChars(slide, false);
+    const excludedChars = countChars(slide, true);
+    const editableChars = textEls.reduce((n, el) => n + countChars(el, false), 0)
+      + (nativeTables
+        ? Array.from(slide.querySelectorAll("table")).filter(visible).reduce((n, el) => n + countChars(el, false), 0)
+        : 0);
 
     return {
       slideRect,
       slideBackgroundColor,
       backgrounds: backgroundEls.map((el, bgIndex) => ({
         index: bgIndex,
+        source: descriptorFor(el),
+        locator: `data-pptx-background-index="${index}-${bgIndex}"`,
         rect: rectFor(el),
+        reason: el.hasAttribute("data-ppt-background") ? "data-ppt-background" : "background selector",
       })),
-      snapshots: snapshotEls.map((el, shotIndex) => ({
-        index: shotIndex,
-        rect: rectFor(el),
-      })),
+      snapshots: snapshotEls.map((el, shotIndex) => {
+        const isExplicit = el.hasAttribute("data-ppt-component") ||
+          el.hasAttribute("data-ppt-snapshot") || el.hasAttribute("data-ppt-module");
+        return {
+          index: shotIndex,
+          source: descriptorFor(el),
+          locator: `data-pptx-shot-index="${index}-${shotIndex}"`,
+          rect: rectFor(el),
+          reason: isExplicit ? "snapshot selector" : "auto visual surface",
+        };
+      }),
       tables,
       texts,
       placeholders,
+      skipped,
+      totalVisibleChars,
+      excludedChars,
+      editableChars,
       strictErrors,
     };
   }, {
@@ -1444,6 +1546,152 @@ function collectFontStats(analysis, opts) {
   return stats;
 }
 
+// Reduce a slide's analysis into the decision manifest: one entry per element
+// recording how it was routed (editable-text / snapshot / background / table /
+// skipped), its source locator, source-px and PPT-inch rects, and reason.
+function buildSlideManifest(slideNo, analysis) {
+  const srcRect = rect => ({
+    left: Math.round(rect.left),
+    top: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  });
+  const pptRect = rect => {
+    const p = toPptRect(rect, analysis.slideRect);
+    return { x: round3(p.x), y: round3(p.y), w: round3(p.w), h: round3(p.h) };
+  };
+
+  const elements = [];
+  analysis.backgrounds.forEach(el => elements.push({
+    kind: "background", decision: "background",
+    source: el.source, locator: el.locator, reason: el.reason,
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  analysis.snapshots.forEach(el => elements.push({
+    kind: "snapshot", decision: "snapshot",
+    source: el.source, locator: el.locator, reason: el.reason,
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  analysis.tables.forEach(table => elements.push({
+    kind: "table", decision: "native-table",
+    source: table.source, reason: "<table>",
+    rect: srcRect(table.rect), pptRect: pptRect(table.rect),
+    rows: table.rows.length,
+  }));
+  analysis.texts.forEach(item => elements.push({
+    kind: "text", decision: "editable-text",
+    source: item.source, locator: item.locator, reason: item.reason,
+    text: item.text, rect: srcRect(item.rect), pptRect: pptRect(item.rect),
+    chars: nonSpaceChars(item.text),
+  }));
+  analysis.skipped.forEach(item => elements.push({
+    kind: "skipped", decision: "skipped",
+    source: item.source, reason: item.reason,
+    rect: srcRect(item.rect), pptRect: pptRect(item.rect),
+  }));
+
+  return { slide: slideNo, elements };
+}
+
+function escapeXml(value) {
+  return String(value).replace(/[<>&"']/g, ch => ({
+    "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;",
+  })[ch]);
+}
+
+// Render a color-coded bounding-box overlay over a slide and screenshot it, so
+// authors can see which DOM element became which PPT layer. Captures the slide
+// in its normal (text-visible) state; call before captureSlideImages.
+async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
+  const sr = analysis.slideRect;
+  const colors = {
+    "editable-text": "#16a34a",
+    snapshot: "#ea580c",
+    background: "#2563eb",
+    "native-table": "#7c3aed",
+    skipped: "#dc2626",
+  };
+  const legend = [
+    ["editable-text", "editable text"],
+    ["snapshot", "snapshot module"],
+    ["background", "background"],
+    ["native-table", "native table"],
+    ["skipped", "skipped (no-edit)"],
+  ];
+
+  const boxes = [];
+  const pushBox = (rect, decision, source) => {
+    if (!rect || rect.width < 2 || rect.height < 2) return;
+    boxes.push({
+      x: rect.left - sr.left,
+      y: rect.top - sr.top,
+      w: rect.width,
+      h: rect.height,
+      color: colors[decision] || "#6b7280",
+      decision,
+      source,
+    });
+  };
+  analysis.backgrounds.forEach(el => pushBox(el.rect, "background", el.source));
+  analysis.snapshots.forEach(el => pushBox(el.rect, "snapshot", el.source));
+  analysis.tables.forEach(el => pushBox(el.rect, "native-table", el.source));
+  analysis.texts.forEach(el => pushBox(el.rect, "editable-text", el.source));
+  analysis.skipped.forEach(el => pushBox(el.rect, "skipped", el.source));
+
+  const parts = [];
+  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${round1(sr.width)} ${round1(sr.height)}" preserveAspectRatio="none" style="display:block;">`);
+  parts.push(`<rect x="4" y="4" width="${round1(sr.width - 8)}" height="26" fill="rgba(255,255,255,0.85)" stroke="#94a3b8" stroke-width="1"/>`);
+  let lx = 10;
+  legend.forEach(([key, text]) => {
+    parts.push(`<rect x="${lx}" y="12" width="12" height="12" fill="${colors[key]}" stroke="#0f172a" stroke-width="0.75"/>`);
+    parts.push(`<text x="${lx + 16}" y="22" font-family="sans-serif" font-size="12" fill="#0f172a">${escapeXml(text)}</text>`);
+    lx += 16 + text.length * 7 + 18;
+  });
+  boxes.forEach(box => {
+    parts.push(`<rect x="${round1(box.x)}" y="${round1(box.y)}" width="${round1(box.w)}" height="${round1(box.h)}" fill="none" stroke="${box.color}" stroke-width="2"/>`);
+    if (box.w > 70 && box.h > 16) {
+      parts.push(`<text x="${round1(box.x + 4)}" y="${round1(box.y + 13)}" font-family="sans-serif" font-size="11" font-weight="600" fill="${box.color}">${escapeXml(box.decision)}</text>`);
+    }
+  });
+  parts.push("</svg>");
+  const svg = parts.join("");
+
+  const overlayPath = path.join(diagnosticsDir, `overlay-slide-${String(slideIndex + 1).padStart(2, "0")}.png`);
+  // Append the overlay INSIDE the slide element (not document.body). A descendant
+  // is always captured by slide.screenshot(), and position:absolute; left:0/top:0
+  // relative to the slide stays aligned regardless of page scroll.
+  await page.evaluate(({ slideIndex, svg }) => {
+    const slide = document.querySelector(`[data-pptx-slide-index="${slideIndex}"]`);
+    if (!slide) return;
+    if (slide.dataset.pptxPosBackup === undefined) {
+      slide.dataset.pptxPosBackup = slide.style.position || "static";
+    }
+    if (window.getComputedStyle(slide).position === "static") {
+      slide.style.position = "relative";
+    }
+    const holder = document.createElement("div");
+    holder.setAttribute("data-pptx-overlay", "1");
+    holder.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:99999;pointer-events:none;";
+    holder.innerHTML = svg;
+    slide.appendChild(holder);
+  }, { slideIndex, svg });
+
+  try {
+    await page.locator(`[data-pptx-slide-index="${slideIndex}"]`)
+      .screenshot({ path: overlayPath, animations: "disabled" });
+  } finally {
+    await page.evaluate((slideIndex) => {
+      document.querySelectorAll("[data-pptx-overlay='1']").forEach(el => el.remove());
+      const slide = document.querySelector(`[data-pptx-slide-index="${slideIndex}"]`);
+      if (slide && slide.dataset.pptxPosBackup !== undefined) {
+        slide.style.position = slide.dataset.pptxPosBackup === "static" ? "" : slide.dataset.pptxPosBackup;
+        delete slide.dataset.pptxPosBackup;
+      }
+    }, slideIndex);
+  }
+  return overlayPath;
+}
+
 async function convert(providedOpts = null) {
   const opts = normalizeConvertOptions(providedOpts);
   const { chromium } = requirePlaywright();
@@ -1452,6 +1700,14 @@ async function convert(providedOpts = null) {
   await applyTemplateSlideSize(opts.templatePptx);
   ensureDir(outputPath);
   const assetsDir = tempDirFor(outputPath);
+  let diagnosticsDir = "";
+  if (opts.debugOverlay) {
+    const outDir = path.dirname(path.resolve(outputPath));
+    const base = path.basename(outputPath, ".pptx");
+    diagnosticsDir = path.join(outDir, `.${base}-diagnostics`);
+    fs.rmSync(diagnosticsDir, { recursive: true, force: true });
+    fs.mkdirSync(diagnosticsDir, { recursive: true });
+  }
   const summary = {
     slideCount: 0,
     moduleCount: 0,
@@ -1466,6 +1722,12 @@ async function convert(providedOpts = null) {
     fontsBelow10: 0,
     fontsBelow12: 0,
   };
+  const manifestSlides = [];
+  let canvasSourcePx = null;
+  let totalEditableChars = 0;
+  let totalVisibleChars = 0;
+  let totalExcludedChars = 0;
+  let totalBakedChars = 0;
 
   console.log("HTML to PPTX converter");
   console.log(`Input:  ${inputUrl}`);
@@ -1511,6 +1773,9 @@ async function convert(providedOpts = null) {
           analysis.strictErrors.map((error, idx) => `  ${idx + 1}. ${error}`).join("\n")
         );
       }
+      if (opts.debugOverlay) {
+        await renderDebugOverlay(page, i, analysis, diagnosticsDir);
+      }
       const fontStats = collectFontStats(analysis, opts);
       const images = await captureSlideImages(page, i, analysis, assetsDir, opts);
       summary.moduleCount += images.modules.length;
@@ -1522,6 +1787,35 @@ async function convert(providedOpts = null) {
       summary.maxFontPt = Math.max(summary.maxFontPt, fontStats.max);
       summary.fontsBelow10 += fontStats.below10;
       summary.fontsBelow12 += fontStats.below12;
+
+      // Decision manifest + editability (text-lift) metric for this slide.
+      // totalVisibleChars already excludes [data-ppt-no-edit]/aria-hidden text
+      // (countChars(slide,false)), so it IS the denominator; excludedChars is
+      // reported separately as informational skippedChars, not subtracted again.
+      const slideEditableChars = analysis.editableChars;
+      const slideDenominator = analysis.totalVisibleChars;
+      const slideBakedChars = Math.max(0, slideDenominator - slideEditableChars);
+      const slideLift = slideDenominator > 0 ? Math.min(1, slideEditableChars / slideDenominator) : 1;
+      totalEditableChars += slideEditableChars;
+      totalVisibleChars += analysis.totalVisibleChars;
+      totalExcludedChars += analysis.excludedChars;
+      totalBakedChars += slideBakedChars;
+      if (!canvasSourcePx) {
+        canvasSourcePx = {
+          width: round1(analysis.slideRect.width),
+          height: round1(analysis.slideRect.height),
+        };
+      }
+      manifestSlides.push({
+        ...buildSlideManifest(i + 1, analysis),
+        chars: {
+          editable: slideEditableChars,
+          baked: slideBakedChars,
+          skipped: analysis.excludedChars,
+          visible: analysis.totalVisibleChars,
+          lift: round3(slideLift),
+        },
+      });
       const pptSlide = pres.addSlide();
       pptSlide.background = {
         color: analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "FFFFFF",
@@ -1577,6 +1871,43 @@ async function convert(providedOpts = null) {
 
     await pres.writeFile({ fileName: outputPath });
     await patchPptxTextBehavior(outputPath);
+
+    // Write the decision manifest beside the PPTX (always). It records how every
+    // element was routed and carries the text-lift editability metric.
+    const deckDenominator = totalVisibleChars;
+    const textLiftRatio = deckDenominator > 0 ? Math.min(1, totalEditableChars / deckDenominator) : 1;
+    const byDecision = manifestSlides.reduce((acc, slide) => {
+      slide.elements.forEach(el => { acc[el.decision] = (acc[el.decision] || 0) + 1; });
+      return acc;
+    }, {});
+    const elementCount = manifestSlides.reduce((n, slide) => n + slide.elements.length, 0);
+    const manifest = {
+      tool: "html-to-pptx",
+      source: opts.html,
+      canvas: {
+        sourcePx: canvasSourcePx || { width: opts.width, height: opts.height },
+        pptxIn: { width: round3(SLIDE_W_IN), height: round3(SLIDE_H_IN) },
+      },
+      generatedAt: new Date().toISOString(),
+      summary: {
+        slideCount,
+        elementCount,
+        byDecision,
+        editableChars: totalEditableChars,
+        bakedChars: totalBakedChars,
+        skippedChars: totalExcludedChars,
+        totalChars: totalVisibleChars,
+        textLiftRatio: round3(textLiftRatio),
+      },
+      slides: manifestSlides,
+    };
+    const manifestPath = path.join(
+      path.dirname(outputPath),
+      `${path.basename(outputPath, ".pptx")}.manifest.json`
+    );
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    console.log(`Manifest: ${manifestPath}`);
+    console.log(`Text lift: ${round3(textLiftRatio)} (${totalEditableChars}/${deckDenominator} editable chars)`);
     if (opts.validate) {
       const validation = await validatePptx(outputPath, summary);
       console.log(
@@ -1587,6 +1918,9 @@ async function convert(providedOpts = null) {
       fs.rmSync(assetsDir, { recursive: true, force: true });
     } else {
       console.log(`Assets: ${assetsDir}`);
+    }
+    if (diagnosticsDir) {
+      console.log(`Diagnostics: ${diagnosticsDir}`);
     }
     if (summary.fontCount > 0) {
       console.log(`Font range: ${summary.minFontPt.toFixed(1)}-${summary.maxFontPt.toFixed(1)}pt`);
@@ -1608,7 +1942,10 @@ async function convert(providedOpts = null) {
     return {
       ...summary,
       outputPath,
+      manifestPath,
+      textLiftRatio: round3(textLiftRatio),
       assetsDir: opts.keepAssets ? assetsDir : "",
+      diagnosticsDir,
       fileSize: stats.size,
       minFontPt: summary.minFontPt === Infinity ? 0 : summary.minFontPt,
     };

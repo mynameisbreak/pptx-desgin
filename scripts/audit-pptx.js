@@ -12,6 +12,9 @@ const DEFAULTS = {
   minFont: 10,
   preferredMinFont: 12,
   minSingleLineSlack: 1.08,
+  rasterHeavyPics: 3,
+  rasterHeavyMinChars: 20,
+  minTextLift: 0.45,
   strict: false,
 };
 
@@ -26,6 +29,9 @@ Options:
   --min-font <pt>             Hard minimum. Default: 10
   --preferred-min-font <pt>   Warning threshold. Default: 12
   --min-single-line-slack <n> Warning threshold for text box width vs estimated text width. Default: 1.08
+  --raster-heavy-pics <n>     Picture count that flags a "raster-heavy" slide. Default: 3
+  --raster-heavy-min-chars <n> Editable-char floor below which a raster-heavy slide warns. Default: 20
+  --min-text-lift <ratio>     Warn when a sibling manifest's text-lift ratio is below this. Default: 0.45
   --strict                    Exit non-zero on warnings as well as errors.
 `);
 }
@@ -55,6 +61,15 @@ function parseArgs() {
       i++;
     } else if (arg === "--min-single-line-slack" && next) {
       opts.minSingleLineSlack = Number(next);
+      i++;
+    } else if (arg === "--raster-heavy-pics" && next) {
+      opts.rasterHeavyPics = Number(next);
+      i++;
+    } else if (arg === "--raster-heavy-min-chars" && next) {
+      opts.rasterHeavyMinChars = Number(next);
+      i++;
+    } else if (arg === "--min-text-lift" && next) {
+      opts.minTextLift = Number(next);
       i++;
     } else if (!opts.file) {
       opts.file = arg;
@@ -139,6 +154,37 @@ function estimateNarrowTextBoxes(xml, minSlack) {
   return narrow;
 }
 
+// Total non-whitespace characters inside editable <a:t> runs. This is the
+// PPTX-side proxy for "how much text is actually editable" (the DOM-truth
+// text-lift ratio lives in the sibling manifest written by html-to-pptx).
+function editableCharsIn(xml) {
+  return Array.from(xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g))
+    .reduce((total, match) => total + decodeXmlText(match[1]).replace(/\s+/g, "").length, 0);
+}
+
+// Read the decision manifest html-to-pptx writes beside the PPTX, if present.
+// Returns null when absent (non-fatal) so this audit still works on any PPTX.
+function readSiblingManifest(pptxPath) {
+  const manifestPath = path.join(
+    path.dirname(pptxPath),
+    `${path.basename(pptxPath, ".pptx")}.manifest.json`
+  );
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const summary = data && data.summary ? data.summary : {};
+    return {
+      path: manifestPath,
+      textLiftRatio: Number.isFinite(summary.textLiftRatio) ? summary.textLiftRatio : null,
+      editableChars: Number.isFinite(summary.editableChars) ? summary.editableChars : null,
+      bakedChars: Number.isFinite(summary.bakedChars) ? summary.bakedChars : null,
+      totalChars: Number.isFinite(summary.totalChars) ? summary.totalChars : null,
+    };
+  } catch (err) {
+    return { path: manifestPath, error: err.message };
+  }
+}
+
 function classifySlide(xml) {
   const textRuns = (xml.match(/<a:t>/g) || []).length;
   const pics = (xml.match(/<p:pic\b/g) || []).length;
@@ -148,7 +194,8 @@ function classifySlide(xml) {
   const spAutoFit = (xml.match(/<a:spAutoFit\/>/g) || []).length;
   const fixedLineSpacing = (xml.match(/<a:spcPts\b/g) || []).length;
   const multipleLineSpacing = (xml.match(/<a:spcPct\b/g) || []).length;
-  return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit, fixedLineSpacing, multipleLineSpacing };
+  const editableChars = editableCharsIn(xml);
+  return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit, fixedLineSpacing, multipleLineSpacing, editableChars };
 }
 
 async function audit(opts) {
@@ -185,8 +232,10 @@ async function audit(opts) {
   let totalSpAutoFit = 0;
   let totalFixedLineSpacing = 0;
   let totalMultipleLineSpacing = 0;
+  let totalEditableChars = 0;
   const fontSizes = [];
   const rasterOnlySlides = [];
+  const rasterHeavySlides = [];
   const autofitSlides = [];
   const fixedLineSpacingSlides = [];
   const narrowTextBoxSlides = [];
@@ -204,7 +253,14 @@ async function audit(opts) {
     totalSpAutoFit += slideStats.spAutoFit;
     totalFixedLineSpacing += slideStats.fixedLineSpacing;
     totalMultipleLineSpacing += slideStats.multipleLineSpacing;
-    if (slideStats.textRuns === 0 && slideStats.pics > 0) rasterOnlySlides.push(slideNumber(slideFile));
+    totalEditableChars += slideStats.editableChars;
+    const isRasterOnly = slideStats.textRuns === 0 && slideStats.pics > 0;
+    if (isRasterOnly) rasterOnlySlides.push(slideNumber(slideFile));
+    if (!isRasterOnly &&
+        slideStats.pics >= opts.rasterHeavyPics &&
+        slideStats.editableChars < opts.rasterHeavyMinChars) {
+      rasterHeavySlides.push({ slide: slideNumber(slideFile), pics: slideStats.pics, chars: slideStats.editableChars });
+    }
     if (slideStats.normAutofit > 0 || slideStats.spAutoFit > 0) autofitSlides.push(slideNumber(slideFile));
     if (slideStats.fixedLineSpacing > 0) fixedLineSpacingSlides.push(slideNumber(slideFile));
     const narrowTextBoxes = estimateNarrowTextBoxes(xml, opts.minSingleLineSlack);
@@ -239,6 +295,21 @@ async function audit(opts) {
   if (rasterOnlySlides.length > 0) {
     warnings.push(`Slide(s) appear raster-only with pictures but no editable text: ${rasterOnlySlides.join(", ")}.`);
   }
+  if (rasterHeavySlides.length > 0) {
+    warnings.push(
+      `Slide(s) are raster-heavy with little editable text: ${rasterHeavySlides.map(item => `${item.slide} (${item.pics} pics, ${item.chars} chars)`).join(", ")}. Text may be trapped in screenshot layers instead of being editable.`
+    );
+  }
+
+  const manifest = readSiblingManifest(resolved);
+  if (manifest && manifest.error) {
+    warnings.push(`A sibling manifest exists but could not be read (${manifest.error}); the text-lift metric is unavailable.`);
+  }
+  if (manifest && Number.isFinite(manifest.textLiftRatio) && manifest.textLiftRatio < opts.minTextLift) {
+    warnings.push(
+      `Sibling manifest reports text-lift ratio ${relRound(manifest.textLiftRatio)} (below ${opts.minTextLift}); much of the source text may be trapped in screenshot layers rather than editable.`
+    );
+  }
 
   const summary = {
     file: resolved,
@@ -249,12 +320,14 @@ async function audit(opts) {
     pictures: totalPictures,
     tables: totalTables,
     noAutofit: totalNoAutofit,
+    editableChars: totalEditableChars,
     fixedLineSpacing: totalFixedLineSpacing,
     multipleLineSpacing: totalMultipleLineSpacing,
     fontMin: sortedFonts.length ? sortedFonts[0] : 0,
     fontMax: sortedFonts.length ? sortedFonts[sortedFonts.length - 1] : 0,
     belowMin: belowMin.length,
     belowPreferred: belowPreferred.length,
+    manifest,
     issues,
     warnings,
   };
@@ -268,6 +341,16 @@ function printSummary(summary) {
   console.log(`Slides: ${summary.slideCount}`);
   console.log(`Canvas: ${summary.widthIn} x ${summary.heightIn} in`);
   console.log(`Objects: text=${summary.textRuns} pictures=${summary.pictures} tables=${summary.tables} noAutofit=${summary.noAutofit}`);
+  console.log(`Editable chars (pptx runs): ${summary.editableChars}`);
+  if (summary.manifest && Number.isFinite(summary.manifest.textLiftRatio)) {
+    console.log(`Text lift [manifest, DOM source]: ${relRound(summary.manifest.textLiftRatio)} (editable=${summary.manifest.editableChars} baked=${summary.manifest.bakedChars})`);
+  } else if (summary.manifest && summary.manifest.error) {
+    console.log(`Text lift: manifest present but unreadable (${summary.manifest.error})`);
+  } else if (summary.manifest) {
+    console.log(`Text lift: manifest present but no ratio`);
+  } else {
+    console.log(`Text lift: n/a (no sibling manifest; run html-to-pptx to record one)`);
+  }
   console.log(`Line spacing: fixed=${summary.fixedLineSpacing} multiple=${summary.multipleLineSpacing}`);
   console.log(`Fonts: ${summary.fontMin}-${summary.fontMax}pt; belowMin=${summary.belowMin}; belowPreferred=${summary.belowPreferred}`);
   if (summary.issues.length > 0) {
