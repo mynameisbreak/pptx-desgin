@@ -36,6 +36,11 @@ const SLIDE_W_IN = 40 / 3;
 const SLIDE_H_IN = 7.5;
 const LEGACY_W_IN = 10;
 const LEGACY_TO_WIDE_SCALE = SLIDE_W_IN / LEGACY_W_IN;
+const TEXT_WIDTH_BUFFER = 0.35;
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
 
 // ─── 参数解析 ───
 function parseArgs() {
@@ -128,6 +133,32 @@ function scaleOptions(options) {
   return scaled;
 }
 
+function expandPlainTextOptions(options) {
+  if (!options || typeof options !== "object") return options;
+  if (!Number.isFinite(options.x) || !Number.isFinite(options.w) || options.w <= 0) return options;
+  if (options.fill || options.shape || options.line || options.border) return options;
+
+  const extra = Math.max(options.w * TEXT_WIDTH_BUFFER, 0.12);
+  const align = options.align || "left";
+  const expanded = { ...options, w: options.w + extra };
+
+  if (align === "right") {
+    expanded.x -= extra;
+  } else if (align === "center") {
+    expanded.x -= extra / 2;
+  }
+
+  if (expanded.x < 0) {
+    expanded.w += expanded.x;
+    expanded.x = 0;
+  }
+  if (expanded.x + expanded.w > SLIDE_W_IN) {
+    expanded.w = SLIDE_W_IN - expanded.x;
+  }
+
+  return expanded;
+}
+
 function wrapLegacyCoordinateSlide(slide) {
   const methodNames = [
     "addText",
@@ -142,7 +173,7 @@ function wrapLegacyCoordinateSlide(slide) {
     const original = slide[name].bind(slide);
     slide[name] = (...args) => {
       if (name === "addText") {
-        return original(scaleTextRuns(args[0]) || args[0], scaleOptions(args[1]));
+        return original(scaleTextRuns(args[0]) || args[0], expandPlainTextOptions(scaleOptions(args[1])));
       }
       if (name === "addTable") {
         const rows = Array.isArray(args[0])
@@ -169,9 +200,20 @@ async function patchPptxTextBehavior(outputPath) {
     const file = zip.file(fileName);
     if (!file || !/^ppt\/slides\/slide\d+\.xml$/.test(fileName)) return;
     const xml = await file.async("string");
-    const patched = xml.replace(/<a:bodyPr([^>]*)>([\s\S]*?)<\/a:bodyPr>/g, (match, attrs, inner) => {
+    let patched = xml.replace(/<a:bodyPr([^>]*)>([\s\S]*?)<\/a:bodyPr>/g, (match, attrs, inner) => {
       if (/<a:(?:noAutofit|normAutofit|spAutoFit)\b/.test(inner)) return match;
       return `<a:bodyPr${attrs}>${inner}<a:noAutofit/></a:bodyPr>`;
+    });
+    patched = patched.replace(/<a:p\b[\s\S]*?<\/a:p>/g, paragraph => {
+      return paragraph.replace(
+        /<a:lnSpc>\s*<a:spcPts val="(\d+)"\/>\s*<\/a:lnSpc>/g,
+        (match, value) => {
+          const fontMatch = paragraph.match(/<a:(?:rPr|defRPr)\b[^>]*\bsz="(\d+)"/);
+          const fontSize = fontMatch ? Number(fontMatch[1]) : 0;
+          const multiple = fontSize > 0 ? clamp(Number(value) / fontSize, 0.8, 2.5) : 1;
+          return `<a:lnSpc><a:spcPct val="${Math.round(multiple * 100000)}"/></a:lnSpc>`;
+        }
+      );
     });
     zip.file(fileName, patched);
   }));

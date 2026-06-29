@@ -11,6 +11,7 @@ const DEFAULTS = {
   expectedHeight: 7.5,
   minFont: 10,
   preferredMinFont: 12,
+  minSingleLineSlack: 1.08,
   strict: false,
 };
 
@@ -24,6 +25,7 @@ Options:
   --expected-height <in>      Default: 7.5
   --min-font <pt>             Hard minimum. Default: 10
   --preferred-min-font <pt>   Warning threshold. Default: 12
+  --min-single-line-slack <n> Warning threshold for text box width vs estimated text width. Default: 1.08
   --strict                    Exit non-zero on warnings as well as errors.
 `);
 }
@@ -50,6 +52,9 @@ function parseArgs() {
       i++;
     } else if (arg === "--preferred-min-font" && next) {
       opts.preferredMinFont = Number(next);
+      i++;
+    } else if (arg === "--min-single-line-slack" && next) {
+      opts.minSingleLineSlack = Number(next);
       i++;
     } else if (!opts.file) {
       opts.file = arg;
@@ -84,6 +89,56 @@ function extractFontSizes(xml) {
     .map(match => Number(match[1]) / 100);
 }
 
+function decodeXmlText(value) {
+  return String(value || "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function textWidthFactor(text) {
+  let factor = 0;
+  for (const ch of text) {
+    if (/\s/.test(ch)) factor += 0.3;
+    else if (/[\u4e00-\u9fff]/.test(ch)) factor += 1;
+    else if (/[A-Z0-9]/.test(ch)) factor += 0.62;
+    else factor += 0.52;
+  }
+  return factor;
+}
+
+function estimateNarrowTextBoxes(xml, minSlack) {
+  if (!Number.isFinite(minSlack) || minSlack <= 0) minSlack = DEFAULTS.minSingleLineSlack;
+  const narrow = [];
+  const shapeMatches = xml.matchAll(/<p:sp\b[\s\S]*?<\/p:sp>/g);
+
+  for (const shapeMatch of shapeMatches) {
+    const shape = shapeMatch[0];
+    const text = Array.from(shape.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g))
+      .map(match => decodeXmlText(match[1]))
+      .join("");
+    if (!text || /\r|\n/.test(text)) continue;
+    if (text.length > 28 && /[，。；：,.!?！？]/.test(text)) continue;
+
+    const extMatch = shape.match(/<a:ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
+    const sizeMatch = shape.match(/<a:rPr\b[^>]*\bsz="(\d+)"/) || shape.match(/<a:defRPr\b[^>]*\bsz="(\d+)"/);
+    if (!extMatch || !sizeMatch) continue;
+
+    const widthPt = Number(extMatch[1]) / EMU_PER_IN * 72;
+    const fontPt = Number(sizeMatch[1]) / 100;
+    if (!Number.isFinite(widthPt) || !Number.isFinite(fontPt) || fontPt <= 0) continue;
+
+    const estimatedTextWidth = textWidthFactor(text) * fontPt;
+    if (estimatedTextWidth <= 0) continue;
+    const slack = widthPt / estimatedTextWidth;
+    if (slack < minSlack) narrow.push({ text: text.slice(0, 28), slack: relRound(slack) });
+  }
+
+  return narrow;
+}
+
 function classifySlide(xml) {
   const textRuns = (xml.match(/<a:t>/g) || []).length;
   const pics = (xml.match(/<p:pic\b/g) || []).length;
@@ -91,7 +146,9 @@ function classifySlide(xml) {
   const noAutofit = (xml.match(/<a:noAutofit\/>/g) || []).length;
   const normAutofit = (xml.match(/<a:normAutofit\b/g) || []).length;
   const spAutoFit = (xml.match(/<a:spAutoFit\/>/g) || []).length;
-  return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit };
+  const fixedLineSpacing = (xml.match(/<a:spcPts\b/g) || []).length;
+  const multipleLineSpacing = (xml.match(/<a:spcPct\b/g) || []).length;
+  return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit, fixedLineSpacing, multipleLineSpacing };
 }
 
 async function audit(opts) {
@@ -126,9 +183,13 @@ async function audit(opts) {
   let totalNoAutofit = 0;
   let totalNormAutofit = 0;
   let totalSpAutoFit = 0;
+  let totalFixedLineSpacing = 0;
+  let totalMultipleLineSpacing = 0;
   const fontSizes = [];
   const rasterOnlySlides = [];
   const autofitSlides = [];
+  const fixedLineSpacingSlides = [];
+  const narrowTextBoxSlides = [];
 
   for (const slideFile of slideFiles) {
     const xml = await zip.file(slideFile).async("string");
@@ -141,8 +202,15 @@ async function audit(opts) {
     totalNoAutofit += slideStats.noAutofit;
     totalNormAutofit += slideStats.normAutofit;
     totalSpAutoFit += slideStats.spAutoFit;
+    totalFixedLineSpacing += slideStats.fixedLineSpacing;
+    totalMultipleLineSpacing += slideStats.multipleLineSpacing;
     if (slideStats.textRuns === 0 && slideStats.pics > 0) rasterOnlySlides.push(slideNumber(slideFile));
     if (slideStats.normAutofit > 0 || slideStats.spAutoFit > 0) autofitSlides.push(slideNumber(slideFile));
+    if (slideStats.fixedLineSpacing > 0) fixedLineSpacingSlides.push(slideNumber(slideFile));
+    const narrowTextBoxes = estimateNarrowTextBoxes(xml, opts.minSingleLineSlack);
+    if (narrowTextBoxes.length > 0) {
+      narrowTextBoxSlides.push({ slide: slideNumber(slideFile), count: narrowTextBoxes.length, sample: narrowTextBoxes[0] });
+    }
   }
 
   const sortedFonts = [...fontSizes].sort((a, b) => a - b);
@@ -160,6 +228,14 @@ async function audit(opts) {
   if (autofitSlides.length > 0) {
     issues.push(`Autofit markers found on slide(s): ${autofitSlides.join(", ")}.`);
   }
+  if (fixedLineSpacingSlides.length > 0) {
+    warnings.push(`Fixed line spacing found on slide(s): ${fixedLineSpacingSlides.join(", ")}. Prefer multiple line spacing so WPS line spacing controls remain editable.`);
+  }
+  if (narrowTextBoxSlides.length > 0) {
+    warnings.push(
+      `Potential narrow text boxes on slide(s): ${narrowTextBoxSlides.map(item => `${item.slide} (${item.count}, sample="${item.sample.text}", slack=${item.sample.slack})`).join("; ")}.`
+    );
+  }
   if (rasterOnlySlides.length > 0) {
     warnings.push(`Slide(s) appear raster-only with pictures but no editable text: ${rasterOnlySlides.join(", ")}.`);
   }
@@ -173,6 +249,8 @@ async function audit(opts) {
     pictures: totalPictures,
     tables: totalTables,
     noAutofit: totalNoAutofit,
+    fixedLineSpacing: totalFixedLineSpacing,
+    multipleLineSpacing: totalMultipleLineSpacing,
     fontMin: sortedFonts.length ? sortedFonts[0] : 0,
     fontMax: sortedFonts.length ? sortedFonts[sortedFonts.length - 1] : 0,
     belowMin: belowMin.length,
@@ -190,6 +268,7 @@ function printSummary(summary) {
   console.log(`Slides: ${summary.slideCount}`);
   console.log(`Canvas: ${summary.widthIn} x ${summary.heightIn} in`);
   console.log(`Objects: text=${summary.textRuns} pictures=${summary.pictures} tables=${summary.tables} noAutofit=${summary.noAutofit}`);
+  console.log(`Line spacing: fixed=${summary.fixedLineSpacing} multiple=${summary.multipleLineSpacing}`);
   console.log(`Fonts: ${summary.fontMin}-${summary.fontMax}pt; belowMin=${summary.belowMin}; belowPreferred=${summary.belowPreferred}`);
   if (summary.issues.length > 0) {
     console.log("\nErrors:");

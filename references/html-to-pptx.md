@@ -84,6 +84,7 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
   --width 1280 --height 720 \
+  --text-width-buffer 0.35 \
   --strict-authoring
 ```
 
@@ -92,6 +93,8 @@ Useful flags:
 - `--no-module-screenshots`: intentionally use a single full-slide visual layer.
 - `--visual-tables`: keep HTML tables as visual screenshots; use only when exact CSS styling matters more than editability.
 - `--template-pptx <path>`: read the target deck's slide size and export with the same canvas, preventing PowerPoint/WPS from shrinking copied content.
+- `--text-width-buffer <ratio>`: expand editable text boxes horizontally to reduce unexpected WPS/PowerPoint wrapping from font metric differences. Default: `0.35`.
+- `--force-font-face <name>`: override all editable text and native table fonts. By default the converter follows the HTML computed `font-family`.
 - `--no-text`: export visual screenshots only.
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
@@ -129,6 +132,12 @@ await convert({
 - The exported PPTX defaults to a standard wide `13.333 x 7.5` inch 16:9 canvas. When copying into a non-standard existing deck,
   pass `--template-pptx <target.pptx>` so the output matches that deck's exact slide size and avoids
   PowerPoint/WPS scaling copied content smaller.
+- Font handling defaults to the source HTML: the converter reads each element's computed `font-family` and writes that font into PPTX text/table runs. Do not use `--force-font-face` unless the user explicitly wants to override the HTML fonts.
+- Editable text boxes default to a small horizontal width buffer. Browser DOM widths are exact to browser font metrics,
+  while WPS/PowerPoint may use different fallback fonts and wrap text earlier. Keep this buffer enabled unless a
+  deliberately tight label must align to a boundary.
+- The converter writes paragraph line spacing as multiple line spacing, not fixed point spacing. This keeps WPS line
+  spacing controls editable without first resetting the paragraph to `1.0`.
 - Pass `--width` and `--height` that match the CSS slide size. Font sizes are scaled from the slide's
   measured pixel size to this PPTX canvas, so mismatched viewport sizes will cause
   editable text to drift from the screenshot layer.

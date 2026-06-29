@@ -18,6 +18,8 @@ Required:
 - Editable text must remain editable text, not baked into a full-slide screenshot.
 - Body text should stay at `14-16pt`; captions should stay at `10-12pt`; hard minimum is `10pt`.
 - Text boxes should use `noAutofit`; PowerPoint/WPS must not silently shrink text.
+- Editable text boxes should keep enough horizontal slack to avoid unexpected wrapping after WPS/PowerPoint font substitution.
+- Paragraph line spacing should be multiple line spacing, not fixed point spacing, so WPS line spacing controls remain editable.
 - Tables should be native PPT tables unless exact CSS styling is more important than editability.
 
 Command:
@@ -32,6 +34,8 @@ Failure examples:
 - Any text run is below `10pt`.
 - A slide is picture-only but should be editable.
 - `normAutofit` or `spAutoFit` appears in slide XML.
+- Fixed line spacing appears in slide XML as `<a:spcPts>`.
+- Audit reports potentially narrow single-line text boxes.
 
 ## C. Brand And Component Gate
 

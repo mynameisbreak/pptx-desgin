@@ -108,6 +108,8 @@ Options:
   --template-pptx <path>      Match output slide size to an existing PPTX.
   --title <title>             PPTX document title.
   --font-scale <number>       Scale editable text font sizes. Default: 1
+  --force-font-face <name>    Override all editable PPT text/table fonts.
+  --text-width-buffer <ratio> Expand editable text boxes horizontally. Default: 0.35
   --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
   --text-y-nudge <px>         Shift editable text vertically in source pixels. Default: 0
   --no-module-screenshots     Use one full-slide screenshot layer only.
@@ -168,6 +170,12 @@ function parseArgs() {
     } else if (key === "--font-scale" && next) {
       opts.fontScale = Number(next);
       i++;
+    } else if (key === "--force-font-face" && next) {
+      opts.forceFontFace = next;
+      i++;
+    } else if (key === "--text-width-buffer" && next) {
+      opts.textWidthBuffer = Number(next);
+      i++;
     } else if (key === "--text-x-nudge" && next) {
       opts.textXNudge = Number(next);
       i++;
@@ -211,6 +219,8 @@ function defaultOptions() {
     templatePptx: "",
     title: "",
     fontScale: 1,
+    forceFontFace: "",
+    textWidthBuffer: 0.35,
     textXNudge: 0,
     textYNudge: 0,
     moduleScreenshots: true,
@@ -231,6 +241,8 @@ function validateOptions(opts, printUsage = false) {
   if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 720;
   if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 300;
   if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
+  opts.forceFontFace = String(opts.forceFontFace || "").trim();
+  if (!Number.isFinite(opts.textWidthBuffer) || opts.textWidthBuffer < 0) opts.textWidthBuffer = 0.35;
   if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;
   if (!Number.isFinite(opts.textYNudge)) opts.textYNudge = 0;
 
@@ -390,10 +402,12 @@ function textFontSizePt(style, slideRect, fontScale = 1) {
   return pxToPt(style.fontSize, slideRect) * fontScale;
 }
 
-function lineHeightToPt(lineHeight, fontSizePx, slideRect) {
+function lineHeightToMultiple(lineHeight, fontSizePx) {
   const numeric = parseFloat(lineHeight);
-  if (Number.isFinite(numeric)) return pxToPt(numeric, slideRect);
-  return pxToPt(fontSizePx * 1.2, slideRect);
+  const fontSize = parseFloat(fontSizePx);
+  if (!Number.isFinite(numeric) || !Number.isFinite(fontSize) || fontSize <= 0) return 1;
+  if (String(lineHeight).trim().endsWith("%")) return clamp(numeric / 100, 0.8, 2.5);
+  return clamp(numeric / fontSize, 0.8, 2.5);
 }
 
 function toPptRect(rect, slideRect) {
@@ -1123,19 +1137,19 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
   return { backgrounds, modules };
 }
 
-function textOptionStyle(style, slideRect, fontScale) {
-  const fontSize = clamp(textFontSizePt(style, slideRect, fontScale), 4, 96);
+function textOptionStyle(style, slideRect, opts) {
+  const fontSize = clamp(textFontSizePt(style, slideRect, opts.fontScale), 4, 96);
   const weight = String(style.fontWeight || "");
   const numericWeight = Number(weight);
   const opacity = Number.isFinite(style.opacity) ? style.opacity : 1;
   const letterSpacingPx = parseFloat(style.letterSpacing);
   const charSpacing = Number.isFinite(letterSpacingPx)
-    ? Math.round(pxToPt(letterSpacingPx, slideRect) * fontScale)
+    ? Math.round(pxToPt(letterSpacingPx, slideRect) * opts.fontScale)
     : 0;
 
   const options = {
     fontSize,
-    fontFace: firstFontFamily(style.fontFamily),
+    fontFace: opts.forceFontFace || firstFontFamily(style.fontFamily),
     color: normalizeColor(style.color),
     bold: Number.isFinite(numericWeight) ? numericWeight >= 600 : /bold/i.test(weight),
     italic: style.fontStyle === "italic" || style.fontStyle === "oblique",
@@ -1151,7 +1165,31 @@ function textFitOptions() {
     autoFit: false,
     shrinkTextToFit: false,
     isTextBox: true,
+    wrap: true,
   };
+}
+
+function expandTextRect(rect, align, widthBuffer) {
+  if (!Number.isFinite(widthBuffer) || widthBuffer <= 0) return rect;
+  const extra = Math.max(rect.w * widthBuffer, 0.12);
+  let x = rect.x;
+  let w = rect.w + extra;
+
+  if (align === "right") {
+    x -= extra;
+  } else if (align === "center") {
+    x -= extra / 2;
+  }
+
+  if (x < 0) {
+    w += x;
+    x = 0;
+  }
+  if (x + w > SLIDE_W_IN) {
+    w = SLIDE_W_IN - x;
+  }
+
+  return { ...rect, x, w: clampSize(w, SLIDE_W_IN - x) };
 }
 
 function listBulletOptions(item, slideRect, fontScale) {
@@ -1184,22 +1222,19 @@ function addTextOverlay(slide, item, slideRect, opts) {
     top: item.rect.top + opts.textYNudge,
     bottom: item.rect.bottom + opts.textYNudge,
   };
-  const rect = toPptRect(adjustedRect, slideRect);
+  const textAlign = mapTextAlign(item.style);
+  const rect = expandTextRect(toPptRect(adjustedRect, slideRect), textAlign, opts.textWidthBuffer);
   if (!pptRectIsUsable(rect)) return;
 
-  const baseTextStyle = textOptionStyle(item.style, slideRect, opts.fontScale);
-  const lineSpacing = clamp(
-    lineHeightToPt(item.style.lineHeight, item.style.fontSize, slideRect) * opts.fontScale,
-    baseTextStyle.fontSize,
-    baseTextStyle.fontSize * 2.5
-  );
+  const baseTextStyle = textOptionStyle(item.style, slideRect, opts);
+  const lineSpacingMultiple = lineHeightToMultiple(item.style.lineHeight, item.style.fontSize);
   const lineCount = Math.max(1, String(item.text || "").split(/\n/).length);
-  const minimumHeight = (lineSpacing / 72) * lineCount * 1.12;
+  const minimumHeight = (baseTextStyle.fontSize * lineSpacingMultiple / 72) * lineCount * 1.12;
   const textHeight = Math.max(rect.h + 0.08, minimumHeight);
   const richRuns = Array.isArray(item.runs) && item.runs.length > 1
     ? item.runs.map(run => ({
       text: run.text,
-      options: textOptionStyle(run.style || item.style, slideRect, opts.fontScale),
+      options: textOptionStyle(run.style || item.style, slideRect, opts),
     }))
     : null;
   const bullet = listBulletOptions(item, slideRect, opts.fontScale);
@@ -1216,9 +1251,9 @@ function addTextOverlay(slide, item, slideRect, opts) {
     breakLine: false,
     ...textFitOptions(),
     ...baseTextStyle,
-    align: mapTextAlign(item.style),
+    align: textAlign,
     valign: mapTextValign(item.style),
-    lineSpacing,
+    lineSpacingMultiple,
     ...(bullet ? { bullet } : {}),
     ...(rotate ? { rotate } : {}),
   });
@@ -1241,6 +1276,20 @@ async function patchPptxTextBehavior(outputPath) {
     return xml.replace(/<p:sldSz\b[^>]*\/>/, `<p:sldSz cx="${cx}" cy="${cy}" type="wide"/>`);
   }
 
+  function convertFixedLineSpacingToMultiple(xml) {
+    return xml.replace(/<a:p\b[\s\S]*?<\/a:p>/g, paragraph => {
+      return paragraph.replace(
+        /<a:lnSpc>\s*<a:spcPts val="(\d+)"\/>\s*<\/a:lnSpc>/g,
+        (match, value) => {
+          const fontMatch = paragraph.match(/<a:(?:rPr|defRPr)\b[^>]*\bsz="(\d+)"/);
+          const fontSize = fontMatch ? Number(fontMatch[1]) : 0;
+          const multiple = fontSize > 0 ? clamp(Number(value) / fontSize, 0.8, 2.5) : 1;
+          return `<a:lnSpc><a:spcPct val="${Math.round(multiple * 100000)}"/></a:lnSpc>`;
+        }
+      );
+    });
+  }
+
   const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
   const files = Object.keys(zip.files);
   await Promise.all(files.map(async (fileName) => {
@@ -1248,7 +1297,7 @@ async function patchPptxTextBehavior(outputPath) {
     if (!file) return;
     if (/^ppt\/slides\/slide\d+\.xml$/.test(fileName)) {
       const xml = await file.async("string");
-      zip.file(fileName, addNoAutofitToTextBodies(xml));
+      zip.file(fileName, convertFixedLineSpacingToMultiple(addNoAutofitToTextBodies(xml)));
     } else if (fileName === "ppt/presentation.xml") {
       const xml = await file.async("string");
       zip.file(fileName, patchPresentationSize(xml));
@@ -1305,15 +1354,15 @@ async function validatePptx(outputPath, expected) {
   return { slideCount: slideFiles.length, textCount, tableCount, noAutofitCount };
 }
 
-function tableCellOptions(cell, slideRect, fontScale = 1) {
+function tableCellOptions(cell, slideRect, opts) {
   const textStyle = cell.textStyle || cell.style;
-  const fontSize = clamp(textFontSizePt(textStyle, slideRect, fontScale), 4, 40);
+  const fontSize = clamp(textFontSizePt(textStyle, slideRect, opts.fontScale), 4, 40);
   const weight = String(textStyle.fontWeight || "");
   const numericWeight = Number(weight);
   const options = {
     margin: 0.03,
     fontSize,
-    fontFace: firstFontFamily(textStyle.fontFamily),
+    fontFace: opts.forceFontFace || firstFontFamily(textStyle.fontFamily),
     color: normalizeColor(textStyle.color),
     bold: cell.isHeader || (Number.isFinite(numericWeight) ? numericWeight >= 600 : /bold/i.test(weight)),
     italic: textStyle.fontStyle === "italic" || textStyle.fontStyle === "oblique",
@@ -1336,7 +1385,7 @@ function addNativeTable(slide, table, slideRect, opts) {
 
   const rows = table.rows.map(row => row.cells.map(cell => ({
     text: cell.text,
-    options: tableCellOptions(cell, slideRect, opts.fontScale),
+    options: tableCellOptions(cell, slideRect, opts),
   })));
   const colW = table.colWidths.map(width => width * (SLIDE_W_IN / slideRect.width));
   const totalColW = colW.reduce((sum, width) => sum + width, 0);
