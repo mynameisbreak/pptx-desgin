@@ -3,6 +3,9 @@
 const fs = require("fs");
 const path = require("path");
 const JSZip = require("jszip");
+// image-size 可选：缺失时跳过 ppi 检测，仅做图片体积门禁。
+let imageSize = null;
+try { ({ imageSize } = require("image-size")); } catch (_) { imageSize = null; }
 
 const EMU_PER_IN = 914400;
 const USER_CWD = process.env.INIT_CWD || process.cwd();
@@ -15,6 +18,8 @@ const DEFAULTS = {
   rasterHeavyPics: 3,
   rasterHeavyMinChars: 20,
   minTextLift: 0.45,
+  maxImageKB: 300,   // 单图体积告警阈值(KB)：超限易在"复制元素到其他 PPTX"时拖垮目标文件
+  maxImagePpi: 200,  // 单图分辨率过剩告警阈值(ppi)：屏幕/投影仅需 ~150ppi
   strict: false,
 };
 
@@ -32,6 +37,8 @@ Options:
   --raster-heavy-pics <n>     Picture count that flags a "raster-heavy" slide. Default: 3
   --raster-heavy-min-chars <n> Editable-char floor below which a raster-heavy slide warns. Default: 20
   --min-text-lift <ratio>     Warn when a sibling manifest's text-lift ratio is below this. Default: 0.45
+  --max-image-kb <n>          Warn when a single image exceeds this size in KB. Default: 300
+  --max-image-ppi <n>         Warn when an image's pixel density exceeds this. Default: 200
   --strict                    Exit non-zero on warnings as well as errors.
 `);
 }
@@ -70,6 +77,12 @@ function parseArgs() {
       i++;
     } else if (arg === "--min-text-lift" && next) {
       opts.minTextLift = Number(next);
+      i++;
+    } else if (arg === "--max-image-kb" && next) {
+      opts.maxImageKB = Number(next);
+      i++;
+    } else if (arg === "--max-image-ppi" && next) {
+      opts.maxImagePpi = Number(next);
       i++;
     } else if (!opts.file) {
       opts.file = arg;
@@ -198,6 +211,51 @@ function classifySlide(xml) {
   return { textRuns, pics, tables, noAutofit, normAutofit, spAutoFit, fixedLineSpacing, multipleLineSpacing, editableChars };
 }
 
+// 遍历每页图片，按"体积超限"和"分辨率(ppi)过剩"两类告警。
+// ppi = 图片像素宽 / 在 slide 上的显示宽(英寸)；image-size 缺失时只检测体积。
+// 解析 slideN.xml.rels 把 rId 映射到 media，再用 <p:pic> 的 <a:ext> 取显示尺寸。
+async function analyzeImages(zip, slideFiles, opts) {
+  const big = [];
+  const heavy = [];
+  const seen = new Set();
+  for (const slideFile of slideFiles) {
+    const slideNum = slideNumber(slideFile);
+    const relsName = slideFile.replace(/^(ppt\/slides\/)(slide\d+\.xml)$/, "$1_rels/$2.rels");
+    const relsFile = zip.file(relsName);
+    if (!relsFile) continue;
+    const relsXml = await relsFile.async("string");
+    const ridToMedia = {};
+    for (const m of relsXml.matchAll(/<Relationship\b[^>]*?\bId="([^"]+)"[^>]*?\bTarget="[^"]*\/media\/([^"\/]+)"/g)) {
+      ridToMedia[m[1]] = m[2];
+    }
+    const xml = await zip.file(slideFile).async("string");
+    for (const pic of xml.matchAll(/<p:pic\b[\s\S]*?<\/p:pic>/g)) {
+      const blip = pic[0].match(/<a:blip\b[^>]*?\br:embed="([^"]+)"/);
+      const ext = pic[0].match(/<a:ext\b[^>]*?\bcx="(\d+)"[^>]*?\bcy="(\d+)"/);
+      if (!blip || !ext) continue;
+      const media = ridToMedia[blip[1]];
+      if (!media || seen.has(media)) continue;
+      seen.add(media);
+      const file = zip.file(`ppt/media/${media}`);
+      if (!file) continue;
+      const buf = await file.async("nodebuffer");
+      const kb = buf.length / 1024;
+      if (kb > opts.maxImageKB) big.push({ slide: slideNum, media, kb: Math.round(kb) });
+      if (imageSize) {
+        try {
+          const px = imageSize(buf);
+          const dispWIn = Number(ext[1]) / EMU_PER_IN;
+          if (dispWIn > 0 && px && px.width) {
+            const ppi = px.width / dispWIn;
+            if (ppi > opts.maxImagePpi) heavy.push({ slide: slideNum, media, ppi: Math.round(ppi) });
+          }
+        } catch (_) { /* ignore unreadable image */ }
+      }
+    }
+  }
+  return { big, heavy };
+}
+
 async function audit(opts) {
   const resolved = path.isAbsolute(opts.file) ? opts.file : path.resolve(USER_CWD, opts.file);
   if (!fs.existsSync(resolved)) throw new Error(`File not found: ${resolved}`);
@@ -269,6 +327,14 @@ async function audit(opts) {
     }
   }
 
+  const imageStats = await analyzeImages(zip, slideFiles, opts);
+  imageStats.big.forEach(item => warnings.push(
+    `Image ${item.media} (slide ${item.slide}) is ${item.kb}KB > ${opts.maxImageKB}KB; oversized images bloat the file and any PPTX an element is copied into.`
+  ));
+  imageStats.heavy.forEach(item => warnings.push(
+    `Image ${item.media} (slide ${item.slide}) renders at ~${item.ppi}ppi > ${opts.maxImagePpi}; resolution exceeds what screens/projectors need.`
+  ));
+
   const sortedFonts = [...fontSizes].sort((a, b) => a - b);
   const belowMin = fontSizes.filter(size => size < opts.minFont);
   const belowPreferred = fontSizes.filter(size => size < opts.preferredMinFont);
@@ -328,6 +394,10 @@ async function audit(opts) {
     belowMin: belowMin.length,
     belowPreferred: belowPreferred.length,
     manifest,
+    oversizedImages: imageStats.big.length,
+    overPpiImages: imageStats.heavy.length,
+    maxImageKB: opts.maxImageKB,
+    maxImagePpi: opts.maxImagePpi,
     issues,
     warnings,
   };
@@ -353,6 +423,7 @@ function printSummary(summary) {
   }
   console.log(`Line spacing: fixed=${summary.fixedLineSpacing} multiple=${summary.multipleLineSpacing}`);
   console.log(`Fonts: ${summary.fontMin}-${summary.fontMax}pt; belowMin=${summary.belowMin}; belowPreferred=${summary.belowPreferred}`);
+  console.log(`Images: oversized=${summary.oversizedImages || 0} over-ppi=${summary.overPpiImages || 0} (thresholds ${summary.maxImageKB}KB / ${summary.maxImagePpi}ppi)`);
   if (summary.issues.length > 0) {
     console.log("\nErrors:");
     summary.issues.forEach(issue => console.log(`- ${issue}`));

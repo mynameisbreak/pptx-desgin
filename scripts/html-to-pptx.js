@@ -24,6 +24,10 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const pptxgen = require("pptxgenjs");
 
+// sharp 用于截图瘦身(可选依赖)：缺失时 optimizeScreenshot 原样返回路径，不影响生成。
+let sharp = null;
+try { sharp = require("sharp"); } catch (_) { sharp = null; }
+
 const DEFAULT_SLIDE_W_IN = 40 / 3;
 const DEFAULT_SLIDE_H_IN = 7.5;
 let SLIDE_W_IN = DEFAULT_SLIDE_W_IN;
@@ -1204,15 +1208,48 @@ async function screenshotSnapshotLayer(page, slideIndex, snapshotIndex, outputPa
   }, { slideIndex, snapshotIndex });
 }
 
+// 截图瘦身：把 Playwright 截出的 PNG 压到更小，避免"复制单个元素到其他 PPTX"
+// 时因某张图片过大(整页背景截图可达数百 KB / 300+ppi)而拖垮目标文件——
+// 即便之后删掉元素，被连带复制的 media 也清不掉。
+//   - asJpeg=true(背景/整页层)：拼合到 slide 背景色后转 JPEG，无需透明，体积砍约 8 倍；
+//   - asJpeg=false(模块层)：保留 PNG 透明叠加，仅做压缩 + 像素上限保护。
+// resize 用 fit:inside + withoutEnlargement(只缩小不放大，不改几何中心)，
+// 因此 addImage 的摆放坐标与尺寸完全不受影响。sharp 缺失时原样返回(降级)。
+async function optimizeScreenshot(rawPath, { bgHex = "#ffffff", asJpeg = false, maxEdge = 2000 } = {}) {
+  if (!sharp) return rawPath;
+  let pipe = sharp(rawPath).resize({
+    width: maxEdge,
+    height: maxEdge,
+    fit: "inside",
+    withoutEnlargement: true,
+  });
+  let outPath = rawPath;
+  if (asJpeg) {
+    pipe = pipe.flatten({ background: bgHex }).jpeg({ quality: 85 });
+    outPath = rawPath.replace(/\.png$/i, ".jpg");
+  } else {
+    pipe = pipe.png({ compressionLevel: 9 });
+  }
+  const tmp = `${outPath}.tmp`;
+  await pipe.toFile(tmp);
+  fs.renameSync(tmp, outPath);
+  if (outPath !== rawPath) fs.unlinkSync(rawPath);
+  return outPath;
+}
+
 async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
   await prepareSlideForScreenshots(page, slideIndex, opts);
+
+  // 背景图 flatten 到 slide 背景色：视觉上等价于原来的透明叠加(背景本就压在该色之上)。
+  const bgHex = "#" + (analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "ffffff");
 
   const backgrounds = [];
   if (!opts.moduleScreenshots) {
     const slideLocator = page.locator(`[data-pptx-slide-index="${slideIndex}"]`);
     const fullSlidePath = path.join(assetsDir, `slide_${String(slideIndex + 1).padStart(2, "0")}_full.png`);
     await slideLocator.screenshot({ path: fullSlidePath, animations: "disabled" });
-    backgrounds.push({ path: fullSlidePath, rect: analysis.slideRect });
+    const optimized = await optimizeScreenshot(fullSlidePath, { bgHex, asJpeg: true });
+    backgrounds.push({ path: optimized, rect: analysis.slideRect });
     return { backgrounds, modules: [] };
   }
 
@@ -1223,7 +1260,8 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
     );
     await page.locator(`[data-pptx-background-index="${slideIndex}-${background.index}"]`)
       .screenshot({ path: backgroundPath, animations: "disabled" });
-    backgrounds.push({ path: backgroundPath, rect: background.rect });
+    const optimized = await optimizeScreenshot(backgroundPath, { bgHex, asJpeg: true });
+    backgrounds.push({ path: optimized, rect: background.rect });
   }
 
   const modules = [];
@@ -1233,7 +1271,8 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
       `slide_${String(slideIndex + 1).padStart(2, "0")}_module_${String(snapshot.index + 1).padStart(2, "0")}.png`
     );
     await screenshotSnapshotLayer(page, slideIndex, snapshot.index, modulePath);
-    modules.push({ path: modulePath, rect: snapshot.rect });
+    const optimized = await optimizeScreenshot(modulePath, { bgHex, asJpeg: false });
+    modules.push({ path: optimized, rect: snapshot.rect });
   }
 
   return { backgrounds, modules };
@@ -1739,7 +1778,9 @@ async function convert(providedOpts = null) {
   try {
     const page = await browser.newPage({
       viewport: { width: opts.width, height: opts.height },
-      deviceScaleFactor: 2,
+      // 1.5× 已足够投影/屏幕(~144ppi @ 10in)；2× 会产生 300+ppi 的整页截图，
+      // 是"复制元素到其他 PPTX 后文件暴涨"的主要元凶。
+      deviceScaleFactor: 1.5,
     });
     await page.emulateMedia({ media: "screen" });
     await page.goto(inputUrl, { waitUntil: "networkidle", timeout: 60000 });

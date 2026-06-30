@@ -130,6 +130,42 @@ Every conversion writes `<output>.manifest.json` beside the PPTX. It is the repr
 
 `audit-pptx` reads this manifest automatically: it prints the authoritative text-lift ratio and warns when it falls below `--min-text-lift` (default `0.45`). When no manifest is present (e.g. a hand-authored or compile-generated PPTX), the audit falls back to a PPTX-side editable-character count and a `--raster-heavy-*` heuristic. See [references/quality-gates-huashu.md](quality-gates-huashu.md).
 
+## Image Weight And Copy-Paste Bloat
+
+Every visual module/background becomes a raster image inside `ppt/media`. Two things make image weight
+matter far more than the source file size suggests:
+
+- **Copying an element into another PPTX carries its media verbatim.** PowerPoint/WPS do not recompress
+  PNGs on paste, so a single 700KB full-slide background screenshot lands in the target deck as 700KB —
+  and a full-slide background is exactly what gets selected by accident when copying any element above it.
+- **Deleting the pasted element does not always delete the media.** "Keep source formatting" paste can
+  anchor the image (and the source slide layout/master it rode in on) so it survives even after the
+  visible element is removed, leaving the target file permanently bloated. This is the "copied one slide,
+  file grew dozens of times" symptom.
+
+The converter therefore keeps every screenshot small by default, so copying any element can never drag a
+large image — or its leftover media — into another deck:
+
+- Capture at `deviceScaleFactor: 1.5` (~144ppi on the default 13.333in canvas) — enough for screens and
+  projectors, far below the 300+ppi a 2× capture produced.
+- Background/full-slide layers are flattened onto the slide background color and re-encoded as JPEG
+  (quality 85). They never need transparency, so PNG→JPEG cuts them roughly 8× with no visible loss.
+- Module layers keep PNG transparency (they overlay other layers) but are recompressed and capped at a
+  2000px longest edge so no single module screenshot can balloon.
+- Resizing uses `fit: inside` with `withoutEnlargement`, so geometry is never changed — the `x/y/w/h`
+  passed to `addImage` stays exact; only pixel dimensions shrink.
+
+This processing needs the optional `sharp` dependency. Without it, `optimizeScreenshot` is a no-op and
+the converter emits the original PNGs (still correct, just larger). Install it with:
+
+```bash
+npm --prefix scripts install sharp
+```
+
+`audit-pptx` flags regressions here: after export it reports oversized images (`--max-image-kb`, default
+`300`) and excess pixel density (`--max-image-ppi`, default `200`) so a heavy screenshot never reaches a
+real deck unnoticed.
+
 ## Practical Rules
 
 - Build PPTX-bound HTML slides at a stable `1280x720` 16:9 size by default. This maps
@@ -160,6 +196,10 @@ Every conversion writes `<output>.manifest.json` beside the PPTX. It is the repr
   a per-slide font range and warns when text exports below `10pt` or `12pt`.
 - Temporary screenshot assets are deleted after a successful export by default. Use `--keep-assets`
   when debugging visual layer alignment.
+- Screenshot images are auto-slimmed (backgrounds → JPEG, modules → compressed PNG, 1.5× capture, 2000px
+  cap) so copying any element into another deck cannot drag a huge image or its leftover media along.
+  Install `sharp` to enable this (see [Image Weight And Copy-Paste Bloat](#image-weight-and-copy-paste-bloat)),
+  and run `audit-pptx` to confirm no image exceeds the size/ppi thresholds.
 - Keep content in cards, panels, image blocks, charts, or tables. This helps automatic component detection
   split the page into editable text, native tables, and separate visual screenshot layers.
 - Put `data-ppt-component` on cards, charts, icon groups, complex shapes, and decorative modules.
