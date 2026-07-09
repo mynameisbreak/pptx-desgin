@@ -209,11 +209,10 @@ Load only the files needed for the current task:
 
 ## Validation
 
-Before declaring completion:
+Use the smallest verification path that matches the output:
 
-- Run the relevant compile/export command.
-- Run `npm --prefix scripts run audit-pptx -- <output.pptx>` for PPTX outputs.
-- Confirm the output file exists and has non-trivial size.
-- Extract or inspect PPTX text when possible to catch missing content.
-- Visually inspect rendered slides when LibreOffice/PowerPoint or screenshot tools are available.
-- Report any verification that could not be run.
+- PPTX: run the compile/export command, confirm the file exists with non-trivial size, then run `npm --prefix scripts run audit-pptx -- <output.pptx>`.
+- HTML preview: open the HTML or run the available browser/screenshot check once; confirm slides render, assets load, and the canvas is 16:9.
+- HTML-to-PPTX: rely on the converter validation plus `audit-pptx`; inspect the sibling manifest only if audit reports low text lift or raster-heavy slides.
+- Read [references/qa-checklist.md](references/qa-checklist.md) only for formal delivery, complex decks, visible layout risk, or user-requested review.
+- Report only verification that was skipped because the tool/environment was unavailable.

@@ -9,7 +9,7 @@ Use it for three upgrade areas:
 
 ## A. Copy Compatibility Gate
 
-Run this gate before sending any PPTX that may be copied into another deck.
+Run this gate only when the output will be copied into another deck or when `audit-pptx` reports copy/editability risk.
 
 Required:
 
