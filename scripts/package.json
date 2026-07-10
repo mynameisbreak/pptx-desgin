@@ -5,7 +5,8 @@
   "scripts": {
     "compile": "node compile.js",
     "html-to-pptx": "node html-to-pptx.js",
-    "audit-pptx": "node audit-pptx.js"
+    "audit-pptx": "node audit-pptx.js",
+    "audit-deck-json": "node audit-deck-json.js"
   },
   "dependencies": {
     "jszip": "^3.10.1",

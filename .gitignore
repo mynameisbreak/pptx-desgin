@@ -4,6 +4,8 @@ node_modules/
 package-lock.json
 /--help/
 /output/
+/vendor-local/
+/external-assets/
 test-ai-demo/output/
 test-ai-demo/
 dist/

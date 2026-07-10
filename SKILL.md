@@ -7,6 +7,15 @@ description: Create, plan, design, and export presentation decks as HTML preview
 
 Use this skill to turn a presentation request into a structured, visually consistent deck. Prefer a compact workflow: clarify only blocking requirements, create the deck files, compile or preview, then verify the result.
 
+For management reports, operating reviews, proposals, cost-reduction reports,
+quality reports, and other logic-heavy business decks, use a template-first
+workflow: choose the report archetype and logic pattern before writing slide
+copy. Read [references/template-selection-workflow.md](references/template-selection-workflow.md),
+[references/report-logic-patterns.md](references/report-logic-patterns.md), and
+[references/template-slot-schema.md](references/template-slot-schema.md) when the
+deck needs pyramid, funnel, fishbone, PDCA, SWOT, matrix, roadmap, dashboard,
+heatmap, closed-loop, or similar business-report diagrams.
+
 ## Output Modes
 
 Choose one mode from the user's intent:
@@ -41,6 +50,8 @@ Recommended project structure:
 Rules:
 
 - Use `deck.json` as the content source of truth.
+- For logic-heavy slides, include `logicPattern`, `slotProfile`, and `slots`
+  from [references/template-slot-schema.md](references/template-slot-schema.md).
 - Use `slides/` only for editable PPTX source files.
 - Use `html/` only for HTML preview or HTML-to-PPTX source files.
 - Use `output/` only for final user-facing files.
@@ -73,6 +84,9 @@ node scripts/init_project.js <project-name>
 ```
 
 3. Write `deck.json` with slide ids, labels, types, `layoutVariant`, and concise content.
+   For report diagrams, first choose an entry from [templates/INDEX.md](templates/INDEX.md)
+   or a pattern from [references/report-logic-patterns.md](references/report-logic-patterns.md),
+   then fill slots according to [references/template-slot-schema.md](references/template-slot-schema.md).
 4. Choose `slides/theme.js` values from [references/design-system-pptx.md](references/design-system-pptx.md).
 5. Generate one `slides/slide_NN.js` file per slide.
 6. Compile:
@@ -82,9 +96,10 @@ node scripts/compile.js --dir <project-name>/slides --out <project-name>/output/
 ```
 
 7. Verify content and layout with [references/qa-checklist.md](references/qa-checklist.md).
-8. Run the copy-compatibility audit before delivery:
+8. Audit both `deck.json` and the generated PPTX before delivery:
 
 ```bash
+npm --prefix scripts run audit-deck-json -- <project-name>/deck.json
 npm --prefix scripts run audit-pptx -- <project-name>/output/<project-name>.pptx
 ```
 
@@ -170,7 +185,14 @@ Important:
 
 ## Content And Design Rules
 
+- For report-style decks, choose the communication logic first. Prefer
+  `pyramid-conclusion`, `issue-tree`, `fishbone`, `pdca-cycle`, `gap-bridge`,
+  `risk-heatmap`, `priority-matrix`, `roadmap`, `kpi-dashboard`, or another
+  pattern from [references/report-logic-patterns.md](references/report-logic-patterns.md).
 - Use pyramid structure: conclusion first, then grouped support points.
+- Use slot capacity limits. Do not fix overflow by shrinking a single text box;
+  shorten the wording, split the slide, or choose a simpler pattern.
+- Keep same-level diagram nodes typographically consistent.
 - Follow [references/quality-gates-huashu.md](references/quality-gates-huashu.md) for copy compatibility, brand/component discipline, anti-slop checks, and delivery review.
 - Make every slide title a claim, not a generic label.
 - Keep one slide to one message.
@@ -198,6 +220,12 @@ Load only the files needed for the current task:
 
 - [references/design-system-pptx.md](references/design-system-pptx.md): palettes, type, spacing, and style recipes.
 - [references/basic-layout-variants.md](references/basic-layout-variants.md): base slide type variants.
+- [templates/INDEX.md](templates/INDEX.md): internal reusable report structures and logic-page index.
+- [templates/external-gorden-index.md](templates/external-gorden-index.md): local external-reference mapping for GordenPPTSkill-style template packs.
+- [references/template-selection-workflow.md](references/template-selection-workflow.md): template-first workflow for report decks.
+- [references/report-logic-patterns.md](references/report-logic-patterns.md): business-report diagram catalog.
+- [references/template-slot-schema.md](references/template-slot-schema.md): slot metadata and capacity rules.
+- [references/external-template-adapter.md](references/external-template-adapter.md): local adapter for external template packs under ignored directories.
 - [references/slide-types-pptx.md](references/slide-types-pptx.md): PptxGenJS patterns for common slide types.
 - [references/pptxgenjs-guide.md](references/pptxgenjs-guide.md): API details and pitfalls.
 - [references/components.md](references/components.md): `deck.json` component schema examples.
@@ -212,6 +240,7 @@ Load only the files needed for the current task:
 Use the smallest verification path that matches the output:
 
 - PPTX: run the compile/export command, confirm the file exists with non-trivial size, then run `npm --prefix scripts run audit-pptx -- <output.pptx>`.
+- Logic-heavy decks: also run `npm --prefix scripts run audit-deck-json -- <project>/deck.json`.
 - HTML preview: open the HTML or run the available browser/screenshot check once; confirm slides render, assets load, and the canvas is 16:9.
 - HTML-to-PPTX: rely on the converter validation plus `audit-pptx`; inspect the sibling manifest only if audit reports low text lift or raster-heavy slides.
 - Read [references/qa-checklist.md](references/qa-checklist.md) only for formal delivery, complex decks, visible layout risk, or user-requested review.
