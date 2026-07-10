@@ -2,6 +2,8 @@
 .omc/
 node_modules/
 package-lock.json
+/--help/
+/output/
 test-ai-demo/output/
 test-ai-demo/
 dist/
