@@ -24,7 +24,7 @@ npm --prefix scripts run audit-pptx -- <output.pptx>
 
 ## 可选加严
 
-- 需要核对文字完整性时，用 `python -m markitdown output.pptx` 或等效工具抽取文本。
+- 需要核对文字完整性时，优先看 `audit-pptx` 的 editable chars / text lift 输出；HTML-to-PPTX 则查看 sibling manifest 的 `editableChars`、`bakedChars`、`totalChars` 和 `textLiftRatio`。
 - 外部正式交付时，至少用一个本机演示软件打开；跨 Office/WPS/LibreOffice 兼容性只在用户要求或目标环境明确时检查。
 - HTML-to-PPTX 只有在 `audit-pptx` 报低 text lift、raster-heavy、大面积图片、high snapshot coverage 或 icon fallback 时，再查看 sibling manifest。
 - 查看 HTML-to-PPTX sibling manifest 的 `byDecision`：普通卡片、面板、分割线、圆形应是 `native-shape`，线性 SVG icon 应是 `native-icon`，HTML 图片应是 `native-image`，表格应是 `native-table`；`snapshot` 和 `svg-fallback-image` 只应出现在显式接受的复杂视觉模块上。
