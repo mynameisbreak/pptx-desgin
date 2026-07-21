@@ -96,6 +96,7 @@ intentional.
 - Add `data-ppt-no-edit` or `data-ppt-no-text` to exclude an element from editable overlays.
 - Use inline SVG icons built from `line`, `polyline`, `polygon`, `rect`, `circle`, `ellipse`, or common stroked `path` elements when icon editability matters. The converter routes these as `native-icon` by default.
 - Add `data-ppt-no-icon` only when an inline SVG should not be decomposed into native icon shapes.
+- Add explicit line arrow attributes when a CSS line or simple SVG line needs arrowheads: `data-ppt-line-start="triangle"` and `data-ppt-line-end="triangle"`. Supported values are `none`, `arrow`, `triangle`, `stealth`, `diamond`, and `oval`. Use `data-ppt-line-dash="dash|dot|dashDot|lgDash"` for explicit dash style.
 - Add `data-pptx-merge="true"` to a wrapper when multiple child paragraphs/headings should become one editable PPT text box. The converter uses the wrapper box and merges descendant `h1`-`h6`, `p`, `li`, `blockquote`, `figcaption`, and `small` text into one rich-text frame with line breaks.
 - Use `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` on any div/card/chart/icon cluster
   that should intentionally become a separate image layer in PPT.
@@ -104,7 +105,7 @@ intentional.
 - Use `data-ppt-shape` or `.ppt-shape` for a simple visual wrapper that must become a native PPT shape.
 - Use normal `<table>` markup for tabular content. The converter reads rows, cells, approximate column widths,
   row heights, font styles, fills, and alignment, then outputs a native PPT table.
-- Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots. The converter logs each placeholder's PPT coordinates during export so a follow-up native PPT pass can add charts or other objects at the same location.
+- Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots. The converter logs each placeholder's PPT coordinates and writes them into the manifest so a follow-up native PPT pass can add charts or other objects at the same location.
 - Use semantic `<ul>/<ol><li>...</li></ul/ol>` for lists. Standalone `<li>` elements are exported with native PPT bullet or numbering options. Do not type manual bullet characters such as `•`, `-`, or `*`; `--strict-authoring` rejects those outside real `<li>` elements.
 - CSS `text-transform: uppercase | lowercase | capitalize` is applied to editable text overlays, including inline rich-text runs and native table text.
 - Basic rotated text is supported for `transform: rotate(...)`, CSS matrix transforms, and `writing-mode: vertical-rl | vertical-lr`; the converter maps the computed angle to the PPT text box `rotate` option. Keep rotated text blocks simple and verify alignment after export.
@@ -147,8 +148,9 @@ Useful flags:
 - `--no-native-safety`: disable large-snapshot/native-object safety checks; avoid for deliverables.
 - `--auto-snapshots`: legacy fallback that also screenshots unmarked visual divs/SVG/canvas. Avoid it for editable deliverables.
 - `--fast-images` / `--no-fast-images`: by default simple local/data `<img>` elements are embedded
-  directly instead of screenshotted. Use `--no-fast-images` only when CSS crop/filter/radius fidelity
-  matters more than speed.
+  directly instead of screenshotted. Simple raster images with `object-fit: cover`, `contain`, or
+  `scale-down` use PptxGenJS native image sizing when there is no radius, border, filter, mask, or
+  clip-path. Use `--no-fast-images` only when CSS crop/filter/radius fidelity matters more than speed.
 - `--visual-tables`: keep HTML tables as visual screenshots; use only when exact CSS styling matters more than editability.
 - `--template-pptx <path>`: read the target deck's slide size and export with the same canvas, preventing PowerPoint/WPS from shrinking copied content.
 - `--text-width-buffer <ratio>`: expand editable text boxes horizontally to reduce unexpected WPS/PowerPoint wrapping from font metric differences. Default: `0.35`.
@@ -254,6 +256,7 @@ real deck unnoticed.
   PowerPoint/WPS scaling copied content smaller.
 - Font handling defaults to the source HTML: the converter reads each element's computed `font-family` and writes that font into PPTX text/table runs. Do not use `--force-font-face` unless the user explicitly wants to override the HTML fonts.
 - Font color, fill color/transparency, border line color/width/dash, basic outer shadow, text shadow/glow, and simple rotations should remain native PPT properties where the PptxGenJS API supports them. Do not rasterize a shape only to preserve a basic line, shadow, or font color.
+- Thin CSS lines and simple SVG lines support native arrowheads through `data-ppt-line-start`, `data-ppt-line-end`, and `data-ppt-line-dash`. Prefer these explicit attributes over drawing arrowheads as images or SVG markers.
 - Reflection, complex glow, masks, filters, clip paths, pseudo-elements, multiple stacked shadows, SVG gradients, embedded SVG images, and complex filled SVG artwork do not have a reliable general native mapping. Use an editable approximation first; add an explicit screenshot marker only when visual fidelity is more important than editability.
 - Editable text boxes default to a small horizontal width buffer. Browser DOM widths are exact to browser font metrics,
   while WPS/PowerPoint may use different fallback fonts and wrap text earlier. Keep this buffer enabled unless a
@@ -301,3 +304,4 @@ real deck unnoticed.
 ```
 
 The export log prints the placeholder id and `x/y/w/h` in PPT inches.
+The sibling manifest also records each placeholder as `decision: "placeholder"` with source-px and PPT-inch coordinates, which is the stable hand-off for a later native chart insertion pass.

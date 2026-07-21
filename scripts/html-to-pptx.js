@@ -986,6 +986,15 @@ async function analyzeSlide(page, index, opts) {
           radiusPx,
           shadow: parseCssShadow(style.boxShadow),
           rotate: normalizeRotation(writingModeRotation(style.writingMode || "") || rotationFromTransform(style.transform || "")),
+          dashType: el.getAttribute("data-ppt-line-dash") || "",
+          beginArrowType: el.getAttribute("data-ppt-line-start") ||
+            el.getAttribute("data-ppt-begin-arrow") ||
+            el.getAttribute("data-ppt-arrow-start") ||
+            "",
+          endArrowType: el.getAttribute("data-ppt-line-end") ||
+            el.getAttribute("data-ppt-end-arrow") ||
+            el.getAttribute("data-ppt-arrow-end") ||
+            "",
         },
       };
     }
@@ -1004,9 +1013,17 @@ async function analyzeSlide(page, index, opts) {
         (style.maskImage && style.maskImage !== "none");
       const simpleSource = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(src) ||
         (/^file:\/\//i.test(src) && !/\.svg(?:[?#].*)?$/i.test(src));
+      function imageSizingModeForObjectFit(value) {
+        const mode = String(value || "fill").trim().toLowerCase();
+        if (mode === "cover") return "cover";
+        if (mode === "contain" || mode === "scale-down") return "contain";
+        return "";
+      }
+
+      const sizingMode = imageSizingModeForObjectFit(objectFit);
       const direct = Boolean(fastImages && simpleSource && opacity >= 0.999 &&
         !hasRadius && !hasBorder && !hasFilter && !hasMaskOrClip &&
-        (!objectFit || objectFit === "fill"));
+        (!objectFit || objectFit === "fill" || sizingMode));
       return {
         index: imageIndex,
         source: descriptorFor(el),
@@ -1016,7 +1033,12 @@ async function analyzeSlide(page, index, opts) {
         alt: el.getAttribute("alt") || "",
         src,
         direct,
-        reason: direct ? "<img> direct source" : "<img> css screenshot",
+        sizingMode,
+        naturalWidth: el.naturalWidth || 0,
+        naturalHeight: el.naturalHeight || 0,
+        reason: direct
+          ? (sizingMode ? `<img> direct source with ${sizingMode} sizing` : "<img> direct source")
+          : "<img> css screenshot",
         style: {
           shadow: parseCssShadow(style.boxShadow),
           rotate: normalizeRotation(writingModeRotation(style.writingMode || "") || rotationFromTransform(style.transform || "")),
@@ -1031,6 +1053,8 @@ async function analyzeSlide(page, index, opts) {
       const opacity = Number.isFinite(parseFloat(style.opacity)) ? parseFloat(style.opacity) : 1;
       const strokeOpacity = Number.isFinite(parseFloat(style.strokeOpacity)) ? parseFloat(style.strokeOpacity) : 1;
       const fillOpacity = Number.isFinite(parseFloat(style.fillOpacity)) ? parseFloat(style.fillOpacity) : 1;
+      const ownerSvg = el.closest("svg");
+      const attr = name => el.getAttribute(name) || (ownerSvg ? ownerSvg.getAttribute(name) : "") || "";
       return {
         strokeColor: solidColor(stroke),
         strokeAlpha: cssAlpha(stroke || "rgb(0,0,0)") * strokeOpacity * opacity,
@@ -1039,6 +1063,9 @@ async function analyzeSlide(page, index, opts) {
         strokeLinecap: style.strokeLinecap || "round",
         fillColor: solidColor(fill),
         fillAlpha: cssAlpha(fill || "rgb(0,0,0)") * fillOpacity * opacity,
+        dashType: attr("data-ppt-line-dash"),
+        beginArrowType: attr("data-ppt-line-start") || attr("data-ppt-begin-arrow") || attr("data-ppt-arrow-start"),
+        endArrowType: attr("data-ppt-line-end") || attr("data-ppt-end-arrow") || attr("data-ppt-arrow-end"),
       };
     }
 
@@ -1795,6 +1822,9 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
         order: image.order,
         style: image.style || {},
         direct: true,
+        sizingMode: image.sizingMode || "",
+        naturalWidth: image.naturalWidth || 0,
+        naturalHeight: image.naturalHeight || 0,
       });
     } else {
       screenshotImages.push(image);
@@ -1903,6 +1933,52 @@ function lineDashForCssStyle(style) {
   return "solid";
 }
 
+function normalizeLineDashType(value) {
+  const key = String(value || "").trim().toLowerCase();
+  const map = {
+    solid: "solid",
+    dash: "dash",
+    dashed: "dash",
+    dot: "sysDot",
+    dotted: "sysDot",
+    sysdot: "sysDot",
+    sysdash: "sysDash",
+    dashdot: "dashDot",
+    lgdash: "lgDash",
+    longdash: "lgDash",
+    lgdashdot: "lgDashDot",
+    lgdashdotdot: "lgDashDotDot",
+  };
+  return map[key] || "";
+}
+
+function lineDashForSvgDasharray(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw === "none") return "solid";
+  const nums = (raw.match(/\d*\.?\d+/g) || []).map(Number).filter(Number.isFinite);
+  if (nums.length >= 2) {
+    const dash = nums[0];
+    const gap = nums[1];
+    if (dash <= 2 && gap >= 2) return "sysDot";
+    if (dash >= gap * 2) return "lgDash";
+    if (nums.length >= 4) return "dashDot";
+  }
+  return "dash";
+}
+
+function normalizeLineArrowType(value) {
+  const key = String(value || "").trim().toLowerCase();
+  const map = {
+    none: "none",
+    arrow: "arrow",
+    triangle: "triangle",
+    stealth: "stealth",
+    diamond: "diamond",
+    oval: "oval",
+  };
+  return map[key] || "";
+}
+
 function nativeShapeType(pres, shapeType) {
   if (shapeType === "roundRect") return pres.shapes.ROUNDED_RECTANGLE;
   if (shapeType === "oval") return pres.shapes.OVAL;
@@ -1932,12 +2008,17 @@ function lineOptionsFromPaint(paint, slideRect) {
   const source = paint || {};
   const color = source.strokeColor || source.fillColor || "rgb(0,0,0)";
   const alpha = source.strokeColor ? source.strokeAlpha : source.fillAlpha;
-  return {
+  const options = {
     color: normalizeColor(color),
     width: nativeLineWidthPt(source.strokeWidth || 1.5, slideRect),
     transparency: alphaToTransparency(alpha),
-    dashType: source.strokeDasharray && source.strokeDasharray !== "none" ? "dash" : "solid",
+    dashType: normalizeLineDashType(source.dashType) || lineDashForSvgDasharray(source.strokeDasharray),
   };
+  const beginArrowType = normalizeLineArrowType(source.beginArrowType);
+  const endArrowType = normalizeLineArrowType(source.endArrowType);
+  if (beginArrowType) options.beginArrowType = beginArrowType;
+  if (endArrowType) options.endArrowType = endArrowType;
+  return options;
 }
 
 function fillOptionsFromPaint(paint) {
@@ -2041,17 +2122,22 @@ function addNativeShape(slide, pres, item, slideRect) {
     const horizontal = item.rect.width >= item.rect.height;
     const lineColor = borderColor || fillColor || "000000";
     const alpha = borderColor ? style.borderAlpha : style.fillAlpha;
+    const lineOptions = {
+      color: lineColor,
+      width: nativeLineWidthPt(style.borderWidth || Math.min(item.rect.width, item.rect.height), slideRect),
+      dashType: normalizeLineDashType(style.dashType) || lineDashForCssStyle(style.borderStyle),
+      transparency: alphaToTransparency(alpha),
+    };
+    const beginArrowType = normalizeLineArrowType(style.beginArrowType);
+    const endArrowType = normalizeLineArrowType(style.endArrowType);
+    if (beginArrowType) lineOptions.beginArrowType = beginArrowType;
+    if (endArrowType) lineOptions.endArrowType = endArrowType;
     slide.addShape(shape, {
       x: horizontal ? rect.x : rect.x + rect.w / 2,
       y: horizontal ? rect.y + rect.h / 2 : rect.y,
       w: horizontal ? rect.w : 0,
       h: horizontal ? 0 : rect.h,
-      line: {
-        color: lineColor,
-        width: nativeLineWidthPt(style.borderWidth || Math.min(item.rect.width, item.rect.height), slideRect),
-        dashType: lineDashForCssStyle(style.borderStyle),
-        transparency: alphaToTransparency(alpha),
-      },
+      line: lineOptions,
       ...(shadowOptions(style.shadow, slideRect) ? { shadow: shadowOptions(style.shadow, slideRect) } : {}),
       ...(Number.isFinite(style.rotate) && Math.abs(style.rotate) >= 0.01 ? { rotate: style.rotate } : {}),
     });
@@ -2093,7 +2179,7 @@ function addNativePicture(slide, item, slideRect) {
   if (!pptRectIsUsable(rect)) return;
   const style = item.style || {};
   const source = item.data ? { data: item.data } : { path: item.path };
-  slide.addImage({
+  const imageOptions = {
     ...source,
     x: rect.x,
     y: rect.y,
@@ -2101,7 +2187,21 @@ function addNativePicture(slide, item, slideRect) {
     h: rect.h,
     ...(shadowOptions(style.shadow, slideRect) ? { shadow: shadowOptions(style.shadow, slideRect) } : {}),
     ...(Number.isFinite(style.rotate) && Math.abs(style.rotate) >= 0.01 ? { rotate: style.rotate } : {}),
-  });
+  };
+  if (item.sizingMode === "cover" || item.sizingMode === "contain") {
+    const naturalWidth = Number(item.naturalWidth) || 0;
+    const naturalHeight = Number(item.naturalHeight) || 0;
+    if (naturalWidth > 0 && naturalHeight > 0) {
+      imageOptions.w = rect.w;
+      imageOptions.h = Math.max(0.01, rect.w * (naturalHeight / naturalWidth));
+    }
+    imageOptions.sizing = {
+      type: item.sizingMode,
+      w: rect.w,
+      h: rect.h,
+    };
+  }
+  slide.addImage(imageOptions);
 }
 
 function textOptionStyle(style, slideRect, opts) {
@@ -2467,6 +2567,11 @@ function buildSlideManifest(slideNo, analysis) {
     kind: "shape", decision: "native-shape",
     source: el.source, locator: el.locator, reason: el.reason,
     shapeType: el.shapeType,
+    line: el.shapeType === "line" ? {
+      dashType: el.style && el.style.dashType ? el.style.dashType : "",
+      beginArrowType: el.style && el.style.beginArrowType ? el.style.beginArrowType : "",
+      endArrowType: el.style && el.style.endArrowType ? el.style.endArrowType : "",
+    } : undefined,
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   (analysis.images || []).forEach(el => elements.push({
@@ -2474,6 +2579,11 @@ function buildSlideManifest(slideNo, analysis) {
     source: el.source, locator: el.locator, reason: el.reason,
     alt: el.alt,
     direct: Boolean(el.direct),
+    sizingMode: el.sizingMode || "",
+    naturalSize: el.naturalWidth && el.naturalHeight ? {
+      width: el.naturalWidth,
+      height: el.naturalHeight,
+    } : undefined,
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   (analysis.icons || []).forEach(el => elements.push({
@@ -2488,6 +2598,12 @@ function buildSlideManifest(slideNo, analysis) {
     source: table.source, reason: "<table>",
     rect: srcRect(table.rect), pptRect: pptRect(table.rect),
     rows: table.rows.length,
+  }));
+  analysis.placeholders.forEach(item => elements.push({
+    kind: "placeholder", decision: "placeholder",
+    source: `placeholder#${item.id}`, reason: "data-ppt-placeholder",
+    id: item.id,
+    rect: srcRect(item.rect), pptRect: pptRect(item.rect),
   }));
   analysis.texts.forEach(item => elements.push({
     kind: "text", decision: "editable-text",

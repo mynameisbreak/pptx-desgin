@@ -136,7 +136,7 @@ slide.addShape(pres.shapes.OVAL, {
 // 线条
 slide.addShape(pres.shapes.LINE, {
   x: 1, y: 3, w: 5, h: 0,
-  line: { color: "FF0000", width: 3, dashType: "dash" },
+  line: { color: "FF0000", width: 3, dashType: "dash", endArrowType: "triangle" },
 });
 ```
 
@@ -493,3 +493,4 @@ shadow: { offset: 2 }   // ✅ 正确
 | 垂直对齐 | "top", "middle", "bottom" |
 | 数据标签位置 | "outEnd", "inEnd", "center" |
 | 线条类型 | "solid", "dash", "dashDot", "lgDash", "sysDot" |
+| 线条箭头 | "none", "arrow", "triangle", "stealth", "diamond", "oval" |
