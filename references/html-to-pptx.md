@@ -90,6 +90,26 @@ Large snapshot modules are blocked by native-object safety by default when they 
 Add `data-ppt-allow-large-snapshot` or pass `--allow-large-snapshots` only when a large raster module is
 intentional.
 
+## Layer Order
+
+PPT layer order follows insertion order: lower visual objects are written first, higher objects later. For
+PPTX-bound HTML, keep stacked visuals as sibling elements on the slide, use DOM order from bottom to top,
+and add a numeric `data-ppt-layer` when the visual order must be explicit.
+
+```html
+<div class="bgy-card" data-ppt-layer="10"></div>
+<img class="bgy-image" src="photo.jpg" data-ppt-layer="20" alt="">
+<svg class="bgy-icon" data-ppt-layer="30" aria-hidden="true">...</svg>
+```
+
+The converter sorts native shapes, native pictures, native icons, SVG fallback images, and explicit snapshot
+modules, native tables, and editable text by `data-ppt-layer`, then `data-ppt-z`, then `data-ppt-z-index`,
+then numeric CSS `z-index`, and finally DOM order. Child text/icons/tables inherit the nearest ancestor's
+explicit `data-ppt-layer`, so a card wrapper can keep its internal content on the same PPT layer while the
+parent shape still draws before its child text. Avoid relying on complex browser stacking contexts such as
+nested transforms, `isolation:isolate`, `mix-blend-mode`, sticky/fixed positioning, 3D transforms, or
+pseudo-element layers.
+
 ## Text Controls
 
 - Add `data-ppt-text` to force an element to become editable PPT text.
@@ -272,8 +292,8 @@ real deck unnoticed.
 - Keep final converted text within PPT-readable ranges: body `14-16pt`, captions
   `10-12pt`, section headings `18-24pt`, page titles `28-36pt`. The converter prints
   a per-slide font range and warns when text exports below `10pt` or `12pt`.
-- Temporary screenshot assets are deleted after a successful export by default. Use `--keep-assets`
-  when debugging visual layer alignment.
+- Temporary screenshot assets are deleted by default after success or failure. Use `--keep-assets`
+  when debugging visual layer alignment or a failed export.
 - Screenshot images are auto-slimmed (backgrounds → JPEG, modules → compressed PNG, 1.5× capture, 2000px
   cap) so copying any element into another deck cannot drag a huge image or its leftover media along.
   Install `sharp` to enable this (see [Image Weight And Copy-Paste Bloat](#image-weight-and-copy-paste-bloat)),

@@ -869,6 +869,29 @@ async function analyzeSlide(page, index, opts) {
       return indexOfEl >= 0 ? indexOfEl : 0;
     }
 
+    function layerInfo(el) {
+      const explicitAttrs = ["data-ppt-layer", "data-ppt-z", "data-ppt-z-index"];
+      let current = el;
+      while (current && current !== slide.parentElement) {
+        for (const name of explicitAttrs) {
+          if (!current.hasAttribute(name)) continue;
+          const value = Number(current.getAttribute(name));
+          if (Number.isFinite(value)) {
+            return {
+              zOrder: value,
+              zSource: current === el ? name : `ancestor-${name}`,
+            };
+          }
+        }
+        if (current === slide) break;
+        current = current.parentElement;
+      }
+      const style = window.getComputedStyle(el);
+      const zIndex = Number(style.zIndex);
+      if (Number.isFinite(zIndex)) return { zOrder: zIndex, zSource: "css-z-index" };
+      return { zOrder: 0, zSource: "" };
+    }
+
     function visibleBorderSides(style) {
       return ["Top", "Right", "Bottom", "Left"].filter(side => {
         const width = parseFloat(style[`border${side}Width`]);
@@ -973,6 +996,7 @@ async function analyzeSlide(page, index, opts) {
         locator: `data-pptx-shape-index="${index}-${shapeIndex}"`,
         rect,
         order: domOrder(el),
+        ...layerInfo(el),
         shapeType,
         reason: el.hasAttribute("data-pptx-bypassed-snapshot") ? "snapshot marker bypassed for native shape"
           : matchesSelector(el, shapeSelector) ? "shape selector" : "auto native shape",
@@ -1030,6 +1054,7 @@ async function analyzeSlide(page, index, opts) {
         locator: `data-pptx-image-index="${index}-${imageIndex}"`,
         rect: rectFor(el),
         order: domOrder(el),
+        ...layerInfo(el),
         alt: el.getAttribute("alt") || "",
         src,
         direct,
@@ -1208,6 +1233,7 @@ async function analyzeSlide(page, index, opts) {
         locator: `data-pptx-icon-index="${index}-${iconIndex}"`,
         rect: rectFor(svg),
         order: domOrder(svg),
+        ...layerInfo(svg),
         reason: hasUnsupportedSvgEffects(svg) ? "svg fallback" : "svg primitives",
         primitives: parsed.primitives,
         unsupported: parsed.unsupported,
@@ -1440,6 +1466,8 @@ async function analyzeSlide(page, index, opts) {
         index: tableIndex,
         source: descriptorFor(tableEl),
         rect: tableRect,
+        order: domOrder(tableEl),
+        ...layerInfo(tableEl),
         colWidths,
         rowHeights,
         rows: rows.map(row => ({
@@ -1607,6 +1635,8 @@ async function analyzeSlide(page, index, opts) {
         source: descriptorFor(el),
         locator: `data-pptx-text-index="${index}-${textIndex}"`,
         rect,
+        order: domOrder(el),
+        ...layerInfo(el),
         runs,
         style,
         merged: isMerged,
@@ -1661,6 +1691,7 @@ async function analyzeSlide(page, index, opts) {
           locator: `data-pptx-shot-index="${index}-${shotIndex}"`,
           rect,
           order: domOrder(el),
+          ...layerInfo(el),
           areaRatio,
           large: areaRatio >= 0.8,
           allowLarge: allowsLargeSnapshot(el),
@@ -1820,6 +1851,8 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
         ...input,
         rect: image.rect,
         order: image.order,
+        zOrder: image.zOrder,
+        zSource: image.zSource,
         style: image.style || {},
         direct: true,
         sizingMode: image.sizingMode || "",
@@ -1871,7 +1904,7 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
     );
     await screenshotSnapshotLayer(page, slideIndex, snapshot.index, modulePath);
     const optimized = await optimizeScreenshot(modulePath, { bgHex: bgHexValue, asJpeg: false });
-    modules.push({ path: optimized, rect: snapshot.rect, order: snapshot.order });
+    modules.push({ path: optimized, rect: snapshot.rect, order: snapshot.order, zOrder: snapshot.zOrder, zSource: snapshot.zSource });
   }
 
   for (const image of screenshotImages) {
@@ -1882,7 +1915,7 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
     await page.locator(`[data-pptx-image-index="${slideIndex}-${image.index}"]`)
       .screenshot({ path: imagePath, animations: "disabled" });
     const optimized = await optimizeScreenshot(imagePath, { bgHex: bgHexValue, asJpeg: false });
-    pictures.push({ path: optimized, rect: image.rect, order: image.order, style: image.style || {} });
+    pictures.push({ path: optimized, rect: image.rect, order: image.order, zOrder: image.zOrder, zSource: image.zSource, style: image.style || {} });
   }
 
   for (const icon of fallbackIcons) {
@@ -1893,7 +1926,7 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
     await page.locator(`[data-pptx-icon-index="${slideIndex}-${icon.index}"]`)
       .screenshot({ path: iconPath, animations: "disabled" });
     const optimized = await optimizeScreenshot(iconPath, { bgHex: bgHexValue, asJpeg: false });
-    iconFallbacks.push({ path: optimized, rect: icon.rect, order: icon.order, style: {} });
+    iconFallbacks.push({ path: optimized, rect: icon.rect, order: icon.order, zOrder: icon.zOrder, zSource: icon.zSource, style: {} });
   }
 
   return { backgrounds, modules, pictures, iconFallbacks };
@@ -2541,6 +2574,11 @@ function buildSlideManifest(slideNo, analysis) {
     return { x: round3(p.x), y: round3(p.y), w: round3(p.w), h: round3(p.h) };
   };
   const areaRatio = rect => round3(rectAreaRatio(rect, analysis.slideRect));
+  const layer = el => ({
+    order: Number.isFinite(Number(el.order)) ? Number(el.order) : 0,
+    zOrder: Number.isFinite(Number(el.zOrder)) ? Number(el.zOrder) : 0,
+    ...(el.zSource ? { zSource: el.zSource } : {}),
+  });
 
   const elements = [];
   analysis.backgrounds.forEach(el => elements.push({
@@ -2555,6 +2593,7 @@ function buildSlideManifest(slideNo, analysis) {
     large: Boolean(el.large),
     allowLarge: Boolean(el.allowLarge),
     containsText: Boolean(el.containsText),
+    layer: layer(el),
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   (analysis.bypassedSnapshots || []).forEach(el => elements.push({
@@ -2572,6 +2611,7 @@ function buildSlideManifest(slideNo, analysis) {
       beginArrowType: el.style && el.style.beginArrowType ? el.style.beginArrowType : "",
       endArrowType: el.style && el.style.endArrowType ? el.style.endArrowType : "",
     } : undefined,
+    layer: layer(el),
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   (analysis.images || []).forEach(el => elements.push({
@@ -2584,6 +2624,7 @@ function buildSlideManifest(slideNo, analysis) {
       width: el.naturalWidth,
       height: el.naturalHeight,
     } : undefined,
+    layer: layer(el),
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   (analysis.icons || []).forEach(el => elements.push({
@@ -2591,11 +2632,13 @@ function buildSlideManifest(slideNo, analysis) {
     source: el.source, locator: el.locator, reason: el.reason,
     primitives: Array.isArray(el.primitives) ? el.primitives.length : 0,
     unsupported: el.unsupported || [],
+    layer: layer(el),
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   analysis.tables.forEach(table => elements.push({
     kind: "table", decision: "native-table",
     source: table.source, reason: "<table>",
+    layer: layer(table),
     rect: srcRect(table.rect), pptRect: pptRect(table.rect),
     rows: table.rows.length,
   }));
@@ -2608,6 +2651,7 @@ function buildSlideManifest(slideNo, analysis) {
   analysis.texts.forEach(item => elements.push({
     kind: "text", decision: "editable-text",
     source: item.source, locator: item.locator, reason: item.reason,
+    layer: layer(item),
     text: item.text, rect: srcRect(item.rect), pptRect: pptRect(item.rect),
     chars: nonSpaceChars(item.text),
   }));
@@ -2975,7 +3019,13 @@ async function convert(providedOpts = null) {
         ...images.pictures.map(item => ({ type: "picture", order: item.order, item })),
         ...images.iconFallbacks.map(item => ({ type: "picture", order: item.order, item })),
         ...images.modules.map(item => ({ type: "snapshot", order: item.order, item })),
-      ].sort((a, b) => (a.order || 0) - (b.order || 0));
+        ...(opts.nativeTables ? analysis.tables.map(item => ({ type: "table", order: item.order, item })) : []),
+        ...(opts.editableText ? analysis.texts.map(item => ({ type: "text", order: item.order, item })) : []),
+      ].sort((a, b) => {
+        const zA = Number.isFinite(Number(a.item && a.item.zOrder)) ? Number(a.item.zOrder) : 0;
+        const zB = Number.isFinite(Number(b.item && b.item.zOrder)) ? Number(b.item.zOrder) : 0;
+        return zA - zB || (a.order || 0) - (b.order || 0);
+      });
 
       orderedVisuals.forEach(visual => {
         if (visual.type === "shape") {
@@ -2984,6 +3034,10 @@ async function convert(providedOpts = null) {
           addNativeIcon(pptSlide, pres, visual.item, analysis.slideRect);
         } else if (visual.type === "picture") {
           addNativePicture(pptSlide, visual.item, analysis.slideRect);
+        } else if (visual.type === "table") {
+          addNativeTable(pptSlide, visual.item, analysis.slideRect, opts);
+        } else if (visual.type === "text") {
+          addTextOverlay(pptSlide, visual.item, analysis.slideRect, opts);
         } else {
           const rect = toPptRect(visual.item.rect, analysis.slideRect);
           pptSlide.addImage({
@@ -2995,14 +3049,6 @@ async function convert(providedOpts = null) {
           });
         }
       });
-
-      if (opts.nativeTables) {
-        analysis.tables.forEach(table => addNativeTable(pptSlide, table, analysis.slideRect, opts));
-      }
-
-      if (opts.editableText) {
-        analysis.texts.forEach(item => addTextOverlay(pptSlide, item, analysis.slideRect, opts));
-      }
 
       console.log(
         `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} shapes=${(analysis.shapes || []).length} icons=${(analysis.icons || []).filter(item => !item.fallback).length} iconFallbacks=${images.iconFallbacks.length} images=${images.pictures.length} modules=${images.modules.length} bypassed=${(analysis.bypassedSnapshots || []).length} tables=${analysis.tables.length} text=${analysis.texts.length} placeholders=${analysis.placeholders.length}`
@@ -3120,6 +3166,13 @@ async function convert(providedOpts = null) {
       fileSize: stats.size,
       minFontPt: summary.minFontPt === Infinity ? 0 : summary.minFontPt,
     };
+  } catch (err) {
+    if (!opts.keepAssets) {
+      fs.rmSync(assetsDir, { recursive: true, force: true });
+      if (diagnosticsDir) fs.rmSync(diagnosticsDir, { recursive: true, force: true });
+      console.error("Temporary screenshot assets cleaned after failure. Re-run with --keep-assets for diagnosis.");
+    }
+    throw err;
   } finally {
     await browser.close();
   }

@@ -168,6 +168,7 @@ Important:
 - Preserve object type by default: CSS rectangles, rounded rectangles, ovals/circles, thin lines, fills, borders, border transparency, basic shadows, and simple rotations should become native PPT shapes; HTML `table` elements should become native PPT tables; `<img>` elements should become PPT picture objects; inline SVG line icons should become native PPT icon shapes; DOM text should become editable PPT text boxes.
 - Preserve stable effects as native PPT properties when possible: line color/width/dash, fill color/transparency, font color, bold/italic, text transparency, basic outer shadow, and text glow/text shadow. Do not rasterize a shape just to keep a basic shadow, line, or font color.
 - Use explicit line attributes when arrowheads matter: `data-ppt-line-start`, `data-ppt-line-end`, and optional `data-ppt-line-dash`. Supported arrow values are `arrow`, `triangle`, `stealth`, `diamond`, `oval`, and `none`.
+- For stacked visual objects, prefer simple sibling elements ordered bottom-to-top. Add numeric `data-ppt-layer`, `data-ppt-z`, or `data-ppt-z-index` when order must be deterministic; the converter uses that before numeric CSS `z-index` and DOM order.
 - Treat reflection, complex glow, multiple layered shadows, CSS filters, masks, clip paths, pseudo-element decorations, canvas-rendered charts, and complex SVG/path artwork as high-fidelity exceptions. Prefer a native approximation when editability matters; use an explicit screenshot marker only when the user values 1:1 appearance more than editability.
 - Treat icons as editable objects by default. Use simple inline SVG icons built from `line`, `polyline`, `polygon`, `rect`, `circle`, `ellipse`, or common `path` strokes; the converter should route them as `native-icon`. Do not convert icons to pictures unless the SVG uses unsupported effects such as gradients, filters, masks, embedded images, or complex filled artwork.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
@@ -180,7 +181,7 @@ Important:
 - Keep conversion fast by using `1280 x 720`, leaving `--fast-images` enabled, using plain local/data `<img>` elements, and avoiding `--debug-overlay`, `--keep-assets`, `--no-fast-images`, `--wait-until networkidle`, and high `--screenshot-scale` except for diagnosis or high-fidelity raster exceptions. Simple raster `<img>` with `object-fit: cover|contain|scale-down` is embedded as a PPT picture with native sizing when no radius/border/filter/mask is present.
 - Mark non-editable text/icons with `data-ppt-no-edit`.
 - Use `data-ppt-text` when a specific text container should become one editable PPT text box.
-- Temporary screenshot assets are written beside the output during export and deleted after success by default. Use `--keep-assets` only for debugging.
+- Temporary screenshot assets are written beside the output during export and deleted by default after success or failure. Use `--keep-assets` only for debugging.
 
 ## Content And Design Rules
 
