@@ -1,6 +1,6 @@
 ---
 name: pptx-design
-description: Create, plan, design, and export presentation decks as HTML previews or editable PPTX files. Use when the user asks for PPT, PowerPoint, slides, slide decks, pitch decks, report decks, training decks, business presentations, presentation content planning, visual slide design, HTML slide previews, or high-fidelity HTML-to-PPTX conversion with editable text.
+description: Create, plan, design, and export presentation decks as HTML previews or editable PPTX files. Use when the user asks for PPT, PowerPoint, slides, slide decks, pitch decks, report decks, training decks, business presentations, presentation content planning, visual slide design, HTML slide previews, or high-fidelity HTML-to-PPTX conversion with editable text and native PowerPoint objects.
 ---
 
 # PPTX Design
@@ -143,7 +143,7 @@ HTML-to-PPTX typography rule:
 
 ## HTML-to-PPTX Workflow
 
-Use this path when CSS cards, shadows, icons, SVGs, images, or complex layouts look better in HTML than native PptxGenJS. The converter screenshots visual layers and overlays editable PPT text.
+Use this path when HTML authoring is faster than hand-writing native PptxGenJS slides. The converter must preserve object types whenever possible: shapes become native PPT shapes, tables become native PPT tables, images become PPT picture objects, and text becomes editable PPT text. Screenshot layers are only for explicitly marked complex visuals that cannot be represented reliably as native PPT objects.
 
 Read [references/html-to-pptx.md](references/html-to-pptx.md) before using this path.
 
@@ -153,17 +153,30 @@ Command:
 npm --prefix scripts run html-to-pptx -- --html <project-name>/html/deck.html --out <project-name>/output/<project-name>.pptx --width 1280 --height 720
 ```
 
+For multi-file HTML decks, pass the slide directory rather than the iframe/index overview page:
+
+```bash
+npm --prefix scripts run html-to-pptx -- --slides-dir <project-name>/html/slides --out <project-name>/output/<project-name>.pptx --width 1280 --height 720
+```
+
 Important:
 
 - The exported PPTX defaults to a standard wide `13.333 x 7.5` inch 16:9 canvas. When content will be copied into a non-standard existing deck, pass `--template-pptx <target.pptx>` so the output canvas exactly matches the target and PowerPoint/WPS does not shrink copied objects.
 - Pass `--width` and `--height` that match the CSS slide size. Prefer `1280 x 720`
   for PPTX-bound HTML unless there is a specific reason to use a higher pixel canvas.
-- Do not export content as a full-slide screenshot. By default the converter does not create a full-slide screenshot layer; content cards, panels, charts, image blocks, and other visual modules are captured as separate layers or recreated with native PPT objects.
+- Do not export content as a full-slide screenshot. `--no-module-screenshots` is legacy-only and now fails unless paired with `--allow-full-slide-image`; use that override only when the user explicitly accepts one raster layer.
+- Preserve object type by default: CSS rectangles, rounded rectangles, ovals/circles, thin lines, fills, borders, border transparency, basic shadows, and simple rotations should become native PPT shapes; HTML `table` elements should become native PPT tables; `<img>` elements should become PPT picture objects; inline SVG line icons should become native PPT icon shapes; DOM text should become editable PPT text boxes.
+- Preserve stable effects as native PPT properties when possible: line color/width/dash, fill color/transparency, font color, bold/italic, text transparency, basic outer shadow, and text glow/text shadow. Do not rasterize a shape just to keep a basic shadow, line, or font color.
+- Treat reflection, complex glow, multiple layered shadows, CSS filters, masks, clip paths, pseudo-element decorations, canvas-rendered charts, and complex SVG/path artwork as high-fidelity exceptions. Prefer a native approximation when editability matters; use an explicit screenshot marker only when the user values 1:1 appearance more than editability.
+- Treat icons as editable objects by default. Use simple inline SVG icons built from `line`, `polyline`, `polygon`, `rect`, `circle`, `ellipse`, or common `path` strokes; the converter should route them as `native-icon`. Do not convert icons to pictures unless the SVG uses unsupported effects such as gradients, filters, masks, embedded images, or complex filled artwork.
 - If a non-editable page background must be screenshotted, mark only that background element with `data-ppt-background`, `.ppt-background`, `.slide-bg`, or `.background-layer`.
 - Screenshots must not contain text. The converter hides DOM text before capturing background and module images, then redraws text as editable PPT text boxes.
 - HTML `table` elements must be converted to native PPT tables by default. Use `--visual-tables` only for exceptional cases where exact CSS styling matters more than table editability.
-- Mark visual modules with `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` when automatic component detection is not enough.
-- Visual divs with their own background, border, shadow, radius, pseudo-element decoration, image, SVG, or canvas are auto-captured as component layers. Use `data-ppt-no-snapshot` to exclude a visual element.
+- Mark visual modules with `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` only when that module must become a screenshot layer. Do not put these markers on ordinary cards, panels, metric boxes, dividers, callouts, or other simple shapes.
+- If old HTML already has `data-ppt-component` on a simple rounded/shadow/bordered card, the converter bypasses that marker and exports a native shape. Use `data-ppt-force-snapshot` only for intentional raster modules, and add `data-ppt-allow-large-snapshot` or `--allow-large-snapshots` only for modules that deliberately cover most of a slide.
+- Mark simple shape wrappers with `data-ppt-shape` or `.ppt-shape` only when automatic native-shape detection misses them. Use `data-ppt-no-shape` to exclude an element from native shape recreation.
+- Unmarked visual divs are not auto-captured as screenshots by default. Pass `--auto-snapshots` only as a legacy fallback for old HTML that intentionally relied on rasterized visual modules.
+- Keep conversion fast by using `1280 x 720`, leaving `--fast-images` enabled, using plain local/data `<img>` elements when exact CSS crop is not needed, and avoiding `--debug-overlay`, `--keep-assets`, `--no-fast-images`, `--wait-until networkidle`, and high `--screenshot-scale` except for diagnosis or high-fidelity raster exceptions.
 - Mark non-editable text/icons with `data-ppt-no-edit`.
 - Use `data-ppt-text` when a specific text container should become one editable PPT text box.
 - Temporary screenshot assets are written beside the output during export and deleted after success by default. Use `--keep-assets` only for debugging.
@@ -213,6 +226,6 @@ Use the smallest verification path that matches the output:
 
 - PPTX: run the compile/export command, confirm the file exists with non-trivial size, then run `npm --prefix scripts run audit-pptx -- <output.pptx>`.
 - HTML preview: open the HTML or run the available browser/screenshot check once; confirm slides render, assets load, and the canvas is 16:9.
-- HTML-to-PPTX: rely on the converter validation plus `audit-pptx`; inspect the sibling manifest only if audit reports low text lift or raster-heavy slides.
+- HTML-to-PPTX: rely on the converter validation plus `audit-pptx --strict`; inspect the sibling manifest when audit reports low text lift, large image coverage, high snapshot coverage, icon fallback images, or raster-heavy slides.
 - Read [references/qa-checklist.md](references/qa-checklist.md) only for formal delivery, complex decks, visible layout risk, or user-requested review.
 - Report only verification that was skipped because the tool/environment was unavailable.

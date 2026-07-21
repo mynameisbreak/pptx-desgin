@@ -6,7 +6,7 @@ PPT 演示文稿设计工具集。支持从内容策划到 HTML 预览、再到�
 
 - **多种输出模式**：支持 HTML 预览、原生可编辑 PPTX、HTML-to-PPTX 高保真转换三种模式
 - **品牌设计系统**：内置完整的设计规范（色板、字体、间距、版式），确保演示文稿视觉一致
-- **HTML-to-PPTX 转换**：自动将复杂 CSS 布局（卡片、阴影、SVG、图表）截图为视觉图层，并叠加可编辑文字
+- **HTML-to-PPTX 转换**：默认保留对象类型，普通形状/线条/表格/图片/文字/icon 转为原生 PPT 对象，只有显式标记的复杂视觉模块才截图
 - **自动化工具链**：项目初始化、编译打包、导出转换一键完成
 
 ## 输出模式
@@ -56,8 +56,14 @@ npm --prefix scripts run html-to-pptx -- \
   --out my-presentation/output/my-presentation.pptx \
   --width 1280 --height 720
 
+# 多文件 HTML deck 逐页转换
+npm --prefix scripts run html-to-pptx -- \
+  --slides-dir my-presentation/html/slides \
+  --out my-presentation/output/my-presentation.pptx \
+  --width 1280 --height 720
+
 # 复制兼容与交付审计
-npm --prefix scripts run audit-pptx -- my-presentation/output/my-presentation.pptx
+npm --prefix scripts run audit-pptx -- my-presentation/output/my-presentation.pptx --strict
 ```
 
 ## 项目结构
@@ -98,10 +104,11 @@ my-presentation/
 
 ### HTML-to-PPTX 转换要点
 
-- 视觉模块（卡片、面板、图表）自动截图为独立图层
-- 文字始终以可编辑文本框形式叠加，不会被截图
-- HTML `<table>` 默认转为原生 PPT 表格
-- 使用 `data-ppt-component`、`data-ppt-text`、`data-ppt-no-edit` 等属性精细控制转换行为
+- 普通 CSS 卡片、面板、圆角矩形、圆形、分割线、基础阴影、边框和填充默认转为原生 PPT 形状
+- HTML `<table>` 默认转为原生 PPT 表格，`<img>` 默认转为 PPT 图片对象，DOM 文本默认转为可编辑文本框
+- 简单线性 inline SVG icon 默认转为原生 PPT icon 形状；复杂 SVG/filter/mask/canvas 才作为截图例外
+- `data-ppt-component`、`data-ppt-module`、`data-ppt-snapshot` 只用于明确接受不可编辑的复杂视觉模块，不要加在普通卡片或图形上
+- 转换会写出 sibling manifest，可用 `audit-pptx --strict` 检查 text lift、截图覆盖率、icon fallback 和大图风险
 
 ## 内容设计原则
 

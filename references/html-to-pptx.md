@@ -1,13 +1,30 @@
 # HTML to PPTX
 
-Use `scripts/html-to-pptx.js` when the visual quality of native PptxGenJS shapes is not enough.
-The converter renders HTML in a browser, screenshots visual modules, then overlays editable text using
-the computed HTML position, color, font, size, weight, and alignment.
+Use `scripts/html-to-pptx.js` when HTML authoring is faster than hand-writing native PptxGenJS slides.
+The converter renders HTML in a browser, preserves object types where possible, then overlays editable
+text using the computed HTML position, color, font, size, weight, effects, and alignment.
+
+Object-type preservation is mandatory by default:
+
+- CSS boxes, cards, panels, dividers, callouts, ovals/circles, and thin lines become native PPT shapes.
+- HTML `<table>` elements become native PPT tables.
+- HTML `<img>` elements become PPT picture objects.
+- Inline SVG line icons become native PPT icon shapes.
+- DOM text becomes editable PPT text.
+- Screenshot layers are only for explicitly marked complex visual modules or backgrounds.
+- Simple rounded/shadow/bordered shapes stay native even if old HTML mistakenly marked them with
+  `data-ppt-component`; use `data-ppt-force-snapshot` only for intentional raster modules.
 
 ## Command
 
 ```bash
 npm --prefix scripts run html-to-pptx -- --html path/to/deck.html --out output/deck.pptx --width 1280 --height 720
+```
+
+For a multi-file HTML deck, pass the slide directory instead of the iframe/index page:
+
+```bash
+npm --prefix scripts run html-to-pptx -- --slides-dir path/to/slides --out output/deck.pptx --width 1280 --height 720
 ```
 
 If Playwright is not installed yet:
@@ -32,6 +49,13 @@ Visual modules are screenshotted with this default selector:
 .ppt-snapshot, .ppt-component, .ppt-module
 ```
 
+Native shape candidates are detected automatically from simple CSS backgrounds, borders, radii, and
+thin lines. Use this optional selector only when auto-detection misses a simple shape:
+
+```css
+[data-ppt-shape], .ppt-shape
+```
+
 Optional non-editable backgrounds are screenshotted only when explicitly marked with this selector:
 
 ```css
@@ -42,32 +66,42 @@ Recommended structure:
 
 ```html
 <section class="slide" data-slide>
-  <div class="kpi-card" data-ppt-component>
+  <div class="kpi-card">
     <h2>87%</h2>
     <p>Customers finished onboarding faster</p>
   </div>
 </section>
 ```
 
-The module screenshot keeps CSS backgrounds, borders, icons, SVGs, shadows, and images. Text is hidden in
-the screenshot and recreated as editable PPT text boxes above the visual layer.
+The card above becomes a native PPT shape plus editable text. Its fill, line, border transparency, simple
+outer shadow, radius approximation, and rotation are mapped to native PPT properties when possible.
+Do not add `data-ppt-component` to ordinary cards or panels.
 
 The converter must not use a full-slide content screenshot as the final result. By default it does not create
 a full-slide screenshot layer. If a page background or decorative band must be rasterized, mark only that
 background element with `data-ppt-background`; content modules are captured separately or recreated as native
 PPT objects. HTML tables are converted to native PPT tables by default.
 
-Unmarked visual divs are also auto-captured when they have their own background, border, shadow, border radius,
-pseudo-element decoration, image, SVG, or canvas. Pure layout wrappers are skipped. Use `data-ppt-no-snapshot`
-on any visual element that should not become a screenshot layer.
+Unmarked visual divs are not auto-captured as screenshots by default. Simple visual divs become native PPT
+shapes; pure layout wrappers are skipped. Use `data-ppt-no-shape` when a visual element should not become a
+native PPT shape. Use `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` only when a complex
+module must be rasterized.
+Large snapshot modules are blocked by native-object safety by default when they cover most of a slide.
+Add `data-ppt-allow-large-snapshot` or pass `--allow-large-snapshots` only when a large raster module is
+intentional.
 
 ## Text Controls
 
 - Add `data-ppt-text` to force an element to become editable PPT text.
 - Add `data-ppt-no-edit` or `data-ppt-no-text` to exclude an element from editable overlays.
+- Use inline SVG icons built from `line`, `polyline`, `polygon`, `rect`, `circle`, `ellipse`, or common stroked `path` elements when icon editability matters. The converter routes these as `native-icon` by default.
+- Add `data-ppt-no-icon` only when an inline SVG should not be decomposed into native icon shapes.
 - Add `data-pptx-merge="true"` to a wrapper when multiple child paragraphs/headings should become one editable PPT text box. The converter uses the wrapper box and merges descendant `h1`-`h6`, `p`, `li`, `blockquote`, `figcaption`, and `small` text into one rich-text frame with line breaks.
 - Use `data-ppt-component`, `data-ppt-module`, or `data-ppt-snapshot` on any div/card/chart/icon cluster
-  that should become a separate image layer in PPT.
+  that should intentionally become a separate image layer in PPT.
+- Use `data-ppt-force-snapshot` only when a simple-looking wrapper must still be rasterized. Without it,
+  a mis-tagged simple card/panel/divider is bypassed and recreated as a native PPT shape.
+- Use `data-ppt-shape` or `.ppt-shape` for a simple visual wrapper that must become a native PPT shape.
 - Use normal `<table>` markup for tabular content. The converter reads rows, cells, approximate column widths,
   row heights, font styles, fills, and alignment, then outputs a native PPT table.
 - Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots. The converter logs each placeholder's PPT coordinates during export so a follow-up native PPT pass can add charts or other objects at the same location.
@@ -81,16 +115,40 @@ on any visual element that should not become a screenshot layer.
 node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --slide-selector ".slide" \
   --snapshot-selector "[data-ppt-component]" \
+  --shape-selector "[data-ppt-shape]" \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
   --width 1280 --height 720 \
+  --screenshot-scale 1.25 \
+  --text-width-buffer 0.35 \
+  --strict-authoring
+
+# Or, for a multi-file deck:
+node scripts/html-to-pptx.js --slides-dir slides --out output/deck.pptx \
+  --width 1280 --height 720 \
+  --screenshot-scale 1.25 \
   --text-width-buffer 0.35 \
   --strict-authoring
 ```
 
 Useful flags:
 
-- `--no-module-screenshots`: intentionally use a single full-slide visual layer.
+- `--html <file>`: convert a single HTML file containing one or more slide elements.
+- `--slides-dir <dir>` / `--slides <dir>`: convert each `.html`/`.htm` file in a directory as one or more slides, sorted by filename. Use this for BGY-style `slides/01-*.html` decks; do not pass an iframe-based `index.html` overview.
+- `--wait-until <load|domcontentloaded|networkidle>`: page load gate. Default `load`; use `networkidle`
+  only for pages with late network-rendered content.
+- `--image-decode-timeout <ms>`: wait for `<img>` decode after load. Default `10000`.
+- `--screenshot-scale <n>`: Playwright device scale factor for screenshots. Default `1.25`; use `1`
+  for faster draft exports or `1.5` for high-fidelity raster exceptions.
+- `--no-module-screenshots`: legacy full-slide visual layer. It fails unless paired with
+  `--allow-full-slide-image`.
+- `--allow-full-slide-image`: permit one full-slide image layer for intentional raster exports only.
+- `--allow-large-snapshots`: permit explicit snapshot modules that cover most of a slide.
+- `--no-native-safety`: disable large-snapshot/native-object safety checks; avoid for deliverables.
+- `--auto-snapshots`: legacy fallback that also screenshots unmarked visual divs/SVG/canvas. Avoid it for editable deliverables.
+- `--fast-images` / `--no-fast-images`: by default simple local/data `<img>` elements are embedded
+  directly instead of screenshotted. Use `--no-fast-images` only when CSS crop/filter/radius fidelity
+  matters more than speed.
 - `--visual-tables`: keep HTML tables as visual screenshots; use only when exact CSS styling matters more than editability.
 - `--template-pptx <path>`: read the target deck's slide size and export with the same canvas, preventing PowerPoint/WPS from shrinking copied content.
 - `--text-width-buffer <ratio>`: expand editable text boxes horizontally to reduce unexpected WPS/PowerPoint wrapping from font metric differences. Default: `0.35`.
@@ -98,7 +156,7 @@ Useful flags:
 - `--no-text`: export visual screenshots only.
 - `--browser-channel msedge`: use an installed Edge browser if Playwright's bundled Chromium is unavailable.
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
-- `--debug-overlay`: write per-slide color-coded diagnostic PNGs beside the output. Each element is boxed by its decision: editable text (green), snapshot module (orange), background (blue), native table (purple), skipped `data-ppt-no-edit`/`aria-hidden` (red). Use it to see exactly which DOM element became which PPT layer.
+- `--debug-overlay`: write per-slide color-coded diagnostic PNGs beside the output. Each element is boxed by its decision: editable text (green), native shape (cyan), native image (teal), native icon (olive), SVG fallback image (amber), snapshot module (orange), background (blue), native table (purple), skipped `data-ppt-no-edit`/`aria-hidden` (red). Use it to see exactly which DOM element became which PPT layer.
 - `--no-validate`: skip post-export PPTX validation.
 - `--strict-authoring`: fail early when HTML contains authoring patterns that do not convert cleanly, including slide overflow, unwrapped text in layout containers, visual styling directly on text tags, manual bullet symbols, `background-image` on layout divs, invalid nested `data-pptx-merge`, or empty merge containers.
 
@@ -110,7 +168,7 @@ The converter can also be composed from another build script:
 const { convert } = require("./scripts/html-to-pptx");
 
 await convert({
-  html: "deck.html",
+  slidesDir: "slides",
   out: "output/deck.pptx",
   width: 960,
   height: 540,
@@ -118,22 +176,37 @@ await convert({
 });
 ```
 
-`convert()` keeps the same defaults as the CLI and returns a summary with slide, module, table, text, placeholder, font, output path, file-size, `manifestPath`, `textLiftRatio`, and `diagnosticsDir` fields.
+`convert()` keeps the same defaults as the CLI and returns a summary with slide, native shape, native image, snapshot module, table, text, placeholder, font, output path, file-size, `manifestPath`, `textLiftRatio`, and `diagnosticsDir` fields.
+
+## Performance Defaults
+
+The slow path is Playwright element screenshots. Keep exports fast by reducing screenshot work:
+
+- Prefer `1280 x 720` authoring for PPTX-bound HTML.
+- Leave `--fast-images` enabled; simple local/data `<img>` sources embed directly and skip element screenshots.
+- Avoid `--debug-overlay`, `--keep-assets`, `--no-fast-images`, `--auto-snapshots`, and `--wait-until networkidle`
+  during normal delivery exports.
+- Use `--screenshot-scale 1` for fast draft checks and the default `1.25` for normal delivery. Increase only
+  for intentional raster modules.
+- Mark only true complex visuals as snapshots; every `snapshot` creates at least one browser screenshot.
 
 ## Decision Manifest And Editability
 
 Every conversion writes `<output>.manifest.json` beside the PPTX. It is the reproducible record of how each element was routed, and it carries the editability metric:
 
 - `summary.textLiftRatio` — fraction of visible source text that was lifted as editable PPT text (`editableChars / (totalChars - skippedChars)`). Text intentionally excluded via `data-ppt-no-edit`/`data-ppt-no-text` is removed from the denominator, so the ratio measures "of the text that should be editable, how much actually became editable". A ratio near `1.0` is good; a low ratio means text is trapped in screenshot/background layers and will not be editable in PowerPoint.
-- `summary.byDecision` — element counts per decision: `editable-text`, `snapshot`, `background`, `native-table`, `skipped`.
+- `summary.byDecision` — element counts per decision: `editable-text`, `native-shape`, `native-icon`, `native-image`, `svg-fallback-image`, `snapshot`, `snapshot-bypassed`, `background`, `native-table`, `skipped`.
+- `summary.maxSnapshotCoverage`, `summary.largeSnapshots`, and `summary.bypassedSnapshots` — guardrails
+  for finding full-slide or mistaken screenshot markers.
+- `summary.directImages` and `summary.screenshotImages` — image performance route counts.
 - `slides[].elements[]` — one entry per element with `decision`, `source` (short DOM descriptor), `locator` (relocatable `data-pptx-*` attribute), `reason`, source-px `rect`, and PPT-inch `pptRect`.
 
-`audit-pptx` reads this manifest automatically: it prints the authoritative text-lift ratio and warns when it falls below `--min-text-lift` (default `0.45`). When no manifest is present (e.g. a hand-authored or compile-generated PPTX), the audit falls back to a PPTX-side editable-character count and a `--raster-heavy-*` heuristic. See [references/quality-gates-huashu.md](quality-gates-huashu.md).
+`audit-pptx` reads this manifest automatically: it prints the authoritative text-lift ratio and warns when it falls below `--min-text-lift` (default `0.85`). It also flags large image coverage, high snapshot coverage, icon fallbacks, and raster-heavy slides. When no manifest is present (e.g. a hand-authored or compile-generated PPTX), the audit falls back to PPTX-side editable-character and image-coverage heuristics. See [references/quality-gates-huashu.md](quality-gates-huashu.md).
 
 ## Image Weight And Copy-Paste Bloat
 
-Every visual module/background becomes a raster image inside `ppt/media`. Two things make image weight
-matter far more than the source file size suggests:
+Only explicitly screenshotted visual modules/backgrounds become raster images inside `ppt/media`. Two things
+make image weight matter far more than the source file size suggests:
 
 - **Copying an element into another PPTX carries its media verbatim.** PowerPoint/WPS do not recompress
   PNGs on paste, so a single 700KB full-slide background screenshot lands in the target deck as 700KB —
@@ -143,7 +216,7 @@ matter far more than the source file size suggests:
   visible element is removed, leaving the target file permanently bloated. This is the "copied one slide,
   file grew dozens of times" symptom.
 
-The converter therefore keeps every screenshot small by default, so copying any element can never drag a
+The converter therefore keeps every explicit screenshot small by default, so copying any element can never drag a
 large image — or its leftover media — into another deck:
 
 - Capture at `deviceScaleFactor: 1.5` (~144ppi on the default 13.333in canvas) — enough for screens and
@@ -180,6 +253,8 @@ real deck unnoticed.
   pass `--template-pptx <target.pptx>` so the output matches that deck's exact slide size and avoids
   PowerPoint/WPS scaling copied content smaller.
 - Font handling defaults to the source HTML: the converter reads each element's computed `font-family` and writes that font into PPTX text/table runs. Do not use `--force-font-face` unless the user explicitly wants to override the HTML fonts.
+- Font color, fill color/transparency, border line color/width/dash, basic outer shadow, text shadow/glow, and simple rotations should remain native PPT properties where the PptxGenJS API supports them. Do not rasterize a shape only to preserve a basic line, shadow, or font color.
+- Reflection, complex glow, masks, filters, clip paths, pseudo-elements, multiple stacked shadows, SVG gradients, embedded SVG images, and complex filled SVG artwork do not have a reliable general native mapping. Use an editable approximation first; add an explicit screenshot marker only when visual fidelity is more important than editability.
 - Editable text boxes default to a small horizontal width buffer. Browser DOM widths are exact to browser font metrics,
   while WPS/PowerPoint may use different fallback fonts and wrap text earlier. Keep this buffer enabled unless a
   deliberately tight label must align to a boundary.
@@ -200,15 +275,17 @@ real deck unnoticed.
   cap) so copying any element into another deck cannot drag a huge image or its leftover media along.
   Install `sharp` to enable this (see [Image Weight And Copy-Paste Bloat](#image-weight-and-copy-paste-bloat)),
   and run `audit-pptx` to confirm no image exceeds the size/ppi thresholds.
-- Keep content in cards, panels, image blocks, charts, or tables. This helps automatic component detection
-  split the page into editable text, native tables, and separate visual screenshot layers.
-- Put `data-ppt-component` on cards, charts, icon groups, complex shapes, and decorative modules.
+- Keep content in cards, panels, image blocks, charts, or tables. This helps the converter split the page into
+  native shapes, native images, editable text, native tables, and any explicitly marked screenshot layers.
+- Do not put `data-ppt-component` on ordinary cards, metric boxes, dividers, or panels. Put it only on charts,
+  icon groups, complex SVG/canvas visuals, pseudo-element-heavy decorations, or modules that the user accepts
+  as image layers.
 - Keep important text in normal DOM text elements (`h1`, `p`, `span`, `li`, etc.) so it can be recreated as editable PPT text.
 - For exact text grouping, mark the preferred element with `data-ppt-text`.
 - For editable multi-paragraph cards, mark the card body with `data-pptx-merge="true"` and keep text in semantic child tags:
 
 ```html
-<div class="summary-card" data-ppt-component>
+<div class="summary-card">
   <div class="summary-copy" data-pptx-merge="true">
     <h2>维修资金使用保持可控</h2>
     <p>5月完成3项审批，重点风险集中在材料补充。</p>

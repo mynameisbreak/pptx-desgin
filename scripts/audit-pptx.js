@@ -17,7 +17,9 @@ const DEFAULTS = {
   minSingleLineSlack: 1.08,
   rasterHeavyPics: 3,
   rasterHeavyMinChars: 20,
-  minTextLift: 0.45,
+  minTextLift: 0.85,
+  maxImageCoverage: 0.75,
+  maxSnapshotCoverage: 0.5,
   maxImageKB: 300,   // 单图体积告警阈值(KB)：超限易在"复制元素到其他 PPTX"时拖垮目标文件
   maxImagePpi: 200,  // 单图分辨率过剩告警阈值(ppi)：屏幕/投影仅需 ~150ppi
   strict: false,
@@ -36,9 +38,11 @@ Options:
   --min-single-line-slack <n> Warning threshold for text box width vs estimated text width. Default: 1.08
   --raster-heavy-pics <n>     Picture count that flags a "raster-heavy" slide. Default: 3
   --raster-heavy-min-chars <n> Editable-char floor below which a raster-heavy slide warns. Default: 20
-  --min-text-lift <ratio>     Warn when a sibling manifest's text-lift ratio is below this. Default: 0.45
+  --min-text-lift <ratio>     Warn when a sibling manifest's text-lift ratio is below this. Default: 0.85
   --max-image-kb <n>          Warn when a single image exceeds this size in KB. Default: 300
   --max-image-ppi <n>         Warn when an image's pixel density exceeds this. Default: 200
+  --max-image-coverage <n>    Warn when an image covers this share of a slide. Default: 0.75
+  --max-snapshot-coverage <n> Warn when manifest snapshot coverage exceeds this. Default: 0.5
   --strict                    Exit non-zero on warnings as well as errors.
 `);
 }
@@ -83,6 +87,12 @@ function parseArgs() {
       i++;
     } else if (arg === "--max-image-ppi" && next) {
       opts.maxImagePpi = Number(next);
+      i++;
+    } else if (arg === "--max-image-coverage" && next) {
+      opts.maxImageCoverage = Number(next);
+      i++;
+    } else if (arg === "--max-snapshot-coverage" && next) {
+      opts.maxSnapshotCoverage = Number(next);
       i++;
     } else if (!opts.file) {
       opts.file = arg;
@@ -186,12 +196,28 @@ function readSiblingManifest(pptxPath) {
   try {
     const data = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const summary = data && data.summary ? data.summary : {};
+    const byDecision = summary.byDecision && typeof summary.byDecision === "object"
+      ? summary.byDecision
+      : {};
     return {
       path: manifestPath,
       textLiftRatio: Number.isFinite(summary.textLiftRatio) ? summary.textLiftRatio : null,
       editableChars: Number.isFinite(summary.editableChars) ? summary.editableChars : null,
       bakedChars: Number.isFinite(summary.bakedChars) ? summary.bakedChars : null,
       totalChars: Number.isFinite(summary.totalChars) ? summary.totalChars : null,
+      byDecision,
+      nativeShapes: Number.isFinite(summary.nativeShapes) ? summary.nativeShapes : (byDecision["native-shape"] || 0),
+      nativeImages: Number.isFinite(summary.nativeImages) ? summary.nativeImages : (byDecision["native-image"] || 0),
+      nativeIcons: Number.isFinite(summary.nativeIcons) ? summary.nativeIcons : (byDecision["native-icon"] || 0),
+      iconFallbacks: Number.isFinite(summary.iconFallbacks) ? summary.iconFallbacks : (byDecision["svg-fallback-image"] || 0),
+      snapshotModules: Number.isFinite(summary.snapshotModules) ? summary.snapshotModules : (byDecision.snapshot || 0),
+      bypassedSnapshots: Number.isFinite(summary.bypassedSnapshots) ? summary.bypassedSnapshots : (byDecision["snapshot-bypassed"] || 0),
+      largeSnapshots: Number.isFinite(summary.largeSnapshots) ? summary.largeSnapshots : 0,
+      maxSnapshotCoverage: Number.isFinite(summary.maxSnapshotCoverage) ? summary.maxSnapshotCoverage : null,
+      nativeTables: Number.isFinite(summary.nativeTables) ? summary.nativeTables : (byDecision["native-table"] || 0),
+      directImages: Number.isFinite(summary.directImages) ? summary.directImages : null,
+      screenshotImages: Number.isFinite(summary.screenshotImages) ? summary.screenshotImages : null,
+      nativeSafetyWarnings: Array.isArray(summary.nativeSafetyWarnings) ? summary.nativeSafetyWarnings : [],
     };
   } catch (err) {
     return { path: manifestPath, error: err.message };
@@ -217,6 +243,7 @@ function classifySlide(xml) {
 async function analyzeImages(zip, slideFiles, opts) {
   const big = [];
   const heavy = [];
+  const covering = [];
   const seen = new Set();
   for (const slideFile of slideFiles) {
     const slideNum = slideNumber(slideFile);
@@ -241,10 +268,16 @@ async function analyzeImages(zip, slideFiles, opts) {
       const buf = await file.async("nodebuffer");
       const kb = buf.length / 1024;
       if (kb > opts.maxImageKB) big.push({ slide: slideNum, media, kb: Math.round(kb) });
+      const dispWIn = Number(ext[1]) / EMU_PER_IN;
+      const dispHIn = Number(ext[2]) / EMU_PER_IN;
+      const slideArea = Math.max(0.01, opts.expectedWidth * opts.expectedHeight);
+      const coverage = (dispWIn * dispHIn) / slideArea;
+      if (coverage > opts.maxImageCoverage) {
+        covering.push({ slide: slideNum, media, coverage: relRound(coverage) });
+      }
       if (imageSize) {
         try {
           const px = imageSize(buf);
-          const dispWIn = Number(ext[1]) / EMU_PER_IN;
           if (dispWIn > 0 && px && px.width) {
             const ppi = px.width / dispWIn;
             if (ppi > opts.maxImagePpi) heavy.push({ slide: slideNum, media, ppi: Math.round(ppi) });
@@ -253,7 +286,7 @@ async function analyzeImages(zip, slideFiles, opts) {
       }
     }
   }
-  return { big, heavy };
+  return { big, heavy, covering };
 }
 
 async function audit(opts) {
@@ -334,6 +367,9 @@ async function audit(opts) {
   imageStats.heavy.forEach(item => warnings.push(
     `Image ${item.media} (slide ${item.slide}) renders at ~${item.ppi}ppi > ${opts.maxImagePpi}; resolution exceeds what screens/projectors need.`
   ));
+  imageStats.covering.forEach(item => warnings.push(
+    `Image ${item.media} (slide ${item.slide}) covers ${item.coverage} of the slide area; verify this is an intentional photo/background, not a rasterized slide.`
+  ));
 
   const sortedFonts = [...fontSizes].sort((a, b) => a - b);
   const belowMin = fontSizes.filter(size => size < opts.minFont);
@@ -376,6 +412,32 @@ async function audit(opts) {
       `Sibling manifest reports text-lift ratio ${relRound(manifest.textLiftRatio)} (below ${opts.minTextLift}); much of the source text may be trapped in screenshot layers rather than editable.`
     );
   }
+  if (manifest &&
+      Number.isFinite(manifest.snapshotModules) &&
+      manifest.snapshotModules >= opts.rasterHeavyPics &&
+      (!Number.isFinite(manifest.nativeShapes) || manifest.nativeShapes === 0)) {
+    warnings.push(
+      `Sibling manifest reports ${manifest.snapshotModules} snapshot modules and 0 native shapes; verify ordinary cards, dividers, circles, and panels were not rasterized.`
+    );
+  }
+  if (manifest && Number.isFinite(manifest.iconFallbacks) && manifest.iconFallbacks > 0) {
+    warnings.push(
+      `Sibling manifest reports ${manifest.iconFallbacks} SVG icon fallback image(s); verify icons that need editability were converted to native icon shapes or replaced with simpler line SVG.`
+    );
+  }
+  if (manifest && Number.isFinite(manifest.largeSnapshots) && manifest.largeSnapshots > 0) {
+    warnings.push(
+      `Sibling manifest reports ${manifest.largeSnapshots} large snapshot module(s); add explicit allow markers only when these are intentional raster visuals.`
+    );
+  }
+  if (manifest && Number.isFinite(manifest.maxSnapshotCoverage) && manifest.maxSnapshotCoverage > opts.maxSnapshotCoverage) {
+    warnings.push(
+      `Sibling manifest max snapshot coverage is ${relRound(manifest.maxSnapshotCoverage)}, above ${opts.maxSnapshotCoverage}; large screenshot layers may make the slide hard to edit/copy.`
+    );
+  }
+  if (manifest && Array.isArray(manifest.nativeSafetyWarnings) && manifest.nativeSafetyWarnings.length > 0) {
+    manifest.nativeSafetyWarnings.forEach(warning => warnings.push(`Native safety: ${warning}`));
+  }
 
   const summary = {
     file: resolved,
@@ -396,8 +458,10 @@ async function audit(opts) {
     manifest,
     oversizedImages: imageStats.big.length,
     overPpiImages: imageStats.heavy.length,
+    largeCoverageImages: imageStats.covering.length,
     maxImageKB: opts.maxImageKB,
     maxImagePpi: opts.maxImagePpi,
+    maxImageCoverage: opts.maxImageCoverage,
     issues,
     warnings,
   };
@@ -405,7 +469,7 @@ async function audit(opts) {
   return summary;
 }
 
-function printSummary(summary) {
+function printSummary(summary, strict = false) {
   console.log("PPTX Audit");
   console.log(`File: ${summary.file}`);
   console.log(`Slides: ${summary.slideCount}`);
@@ -414,6 +478,9 @@ function printSummary(summary) {
   console.log(`Editable chars (pptx runs): ${summary.editableChars}`);
   if (summary.manifest && Number.isFinite(summary.manifest.textLiftRatio)) {
     console.log(`Text lift [manifest, DOM source]: ${relRound(summary.manifest.textLiftRatio)} (editable=${summary.manifest.editableChars} baked=${summary.manifest.bakedChars})`);
+    console.log(
+      `Manifest routing: nativeShapes=${summary.manifest.nativeShapes} nativeIcons=${summary.manifest.nativeIcons} iconFallbacks=${summary.manifest.iconFallbacks} nativeImages=${summary.manifest.nativeImages} directImages=${summary.manifest.directImages} screenshotImages=${summary.manifest.screenshotImages} snapshots=${summary.manifest.snapshotModules} bypassed=${summary.manifest.bypassedSnapshots} maxSnapshotCoverage=${summary.manifest.maxSnapshotCoverage} nativeTables=${summary.manifest.nativeTables}`
+    );
   } else if (summary.manifest && summary.manifest.error) {
     console.log(`Text lift: manifest present but unreadable (${summary.manifest.error})`);
   } else if (summary.manifest) {
@@ -423,7 +490,7 @@ function printSummary(summary) {
   }
   console.log(`Line spacing: fixed=${summary.fixedLineSpacing} multiple=${summary.multipleLineSpacing}`);
   console.log(`Fonts: ${summary.fontMin}-${summary.fontMax}pt; belowMin=${summary.belowMin}; belowPreferred=${summary.belowPreferred}`);
-  console.log(`Images: oversized=${summary.oversizedImages || 0} over-ppi=${summary.overPpiImages || 0} (thresholds ${summary.maxImageKB}KB / ${summary.maxImagePpi}ppi)`);
+  console.log(`Images: oversized=${summary.oversizedImages || 0} over-ppi=${summary.overPpiImages || 0} large-coverage=${summary.largeCoverageImages || 0} (thresholds ${summary.maxImageKB}KB / ${summary.maxImagePpi}ppi / coverage>${summary.maxImageCoverage})`);
   if (summary.issues.length > 0) {
     console.log("\nErrors:");
     summary.issues.forEach(issue => console.log(`- ${issue}`));
@@ -434,6 +501,8 @@ function printSummary(summary) {
   }
   if (summary.issues.length === 0 && summary.warnings.length === 0) {
     console.log("\nResult: PASS");
+  } else if (summary.issues.length === 0 && strict) {
+    console.log("\nResult: FAIL (strict warnings)");
   } else if (summary.issues.length === 0) {
     console.log("\nResult: PASS with warnings");
   } else {
@@ -445,7 +514,7 @@ if (require.main === module) {
   (async () => {
     const opts = parseArgs();
     const summary = await audit(opts);
-    printSummary(summary);
+    printSummary(summary, opts.strict);
     if (summary.issues.length > 0 || (opts.strict && summary.warnings.length > 0)) {
       process.exit(1);
     }

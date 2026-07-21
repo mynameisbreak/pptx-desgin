@@ -16,8 +16,11 @@ Required:
 - Canvas must be standard wide `13.333 x 7.5` inches unless a target template is explicitly provided.
 - HTML-to-PPTX source should use `1280 x 720`; `20px` should export as about `15pt`.
 - Editable text must remain editable text, not baked into a full-slide screenshot.
-- HTML-to-PPTX output should keep a high text-lift ratio. Each export writes a sibling `<name>.manifest.json` whose `summary.textLiftRatio` measures how much visible source text became editable PPT text (`1.0` = fully editable). Keep it above `0.45`; a low ratio means text is trapped in screenshot/background layers.
-- `audit-pptx` reads that manifest and reports the authoritative ratio. When no manifest is present it falls back to a PPTX-side editable-character count plus `--raster-heavy-pics` / `--raster-heavy-min-chars` heuristics.
+- Editable shapes must remain native PPT shapes whenever they are simple boxes, lines, circles, callouts, or panels. Do not accept a deck where ordinary shapes have become picture layers.
+- Images should remain PPT picture objects, and tables should remain native PPT tables. Use screenshot layers only for explicitly accepted complex visuals.
+- Preserve native styling where supported: line color/width/dash, fill color/transparency, font color, basic shadow, text shadow/glow, and simple rotation.
+- HTML-to-PPTX output should keep a high text-lift ratio. Each export writes a sibling `<name>.manifest.json` whose `summary.textLiftRatio` measures how much visible source text became editable PPT text (`1.0` = fully editable). Keep it above `0.85`; a low ratio means text is trapped in screenshot/background layers.
+- `audit-pptx` reads that manifest and reports the authoritative ratio, snapshot coverage, large image coverage, icon fallbacks, and native-object routing. When no manifest is present it falls back to a PPTX-side editable-character count plus `--raster-heavy-pics` / `--raster-heavy-min-chars` heuristics.
 - Body text should stay at `14-16pt`; captions should stay at `10-12pt`; hard minimum is `10pt`.
 - Text boxes should use `noAutofit`; PowerPoint/WPS must not silently shrink text.
 - Editable text boxes should keep enough horizontal slack to avoid unexpected wrapping after WPS/PowerPoint font substitution.
@@ -35,10 +38,12 @@ Failure examples:
 - Output is `10 x 5.625` inches.
 - Any text run is below `10pt`.
 - A slide is picture-only but should be editable.
+- Ordinary cards, dividers, circles, or panels appear only as images instead of native shapes.
+- Tables appear as screenshots when native tables would be editable enough.
 - `normAutofit` or `spAutoFit` appears in slide XML.
 - Fixed line spacing appears in slide XML as `<a:spcPts>`.
 - Audit reports potentially narrow single-line text boxes.
-- The sibling manifest reports `textLiftRatio` below `0.45` (or audit flags a raster-heavy slide with many pictures but few editable characters).
+- The sibling manifest reports `textLiftRatio` below `0.85`, high `maxSnapshotCoverage`, large snapshot modules, icon fallback images, or audit flags a raster-heavy slide with many pictures but few editable characters.
 
 ## C. Brand And Component Gate
 

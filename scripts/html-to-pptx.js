@@ -5,12 +5,14 @@
  *
  * Rendering strategy:
  * 1. Use Playwright to render the real HTML/CSS/images/icons.
- * 2. Capture each marked module/div as a PNG visual layer.
- * 3. Hide rendered text in screenshots.
- * 4. Add editable PPT text boxes at the same positions with computed styles.
+ * 2. Recreate simple CSS surfaces as native PPT shapes.
+ * 3. Keep HTML tables as native PPT tables and images as PPT picture objects.
+ * 4. Screenshot only explicitly marked complex visual layers.
+ * 5. Add editable PPT text boxes at the same positions with computed styles.
  *
  * Markup conventions:
  * - Slide containers: [data-slide], .slide, .ppt-slide, section
+ * - Native shapes: [data-ppt-shape], .ppt-shape, or simple CSS boxes.
  * - Snapshot modules: [data-ppt-snapshot], [data-ppt-component],
  *   [data-ppt-module], .ppt-snapshot, .ppt-component, .ppt-module
  * - Optional background-only layers: [data-ppt-background],
@@ -21,7 +23,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { pathToFileURL } = require("url");
+const { fileURLToPath, pathToFileURL } = require("url");
 const pptxgen = require("pptxgenjs");
 
 // sharp 用于截图瘦身(可选依赖)：缺失时 optimizeScreenshot 原样返回路径，不影响生成。
@@ -43,28 +45,10 @@ const DEFAULT_SNAPSHOT_SELECTOR = [
   ".ppt-snapshot",
   ".ppt-component",
   ".ppt-module",
-  ".card",
-  ".kpi-card",
-  ".metric-card",
-  ".chart-card",
-  ".visual-card",
-  ".content-card",
-  ".image-card",
-  ".title-bar",
-  ".foot-note",
-  ".panel",
-  ".region-panel",
-  ".region-group",
-  ".compact-notes",
-  ".summary-grid",
-  ".focus-list",
-  ".warn-box",
-  ".insight-box",
-  ".main-kpi",
-  "img",
-  "svg",
-  "canvas",
-  "[role='img']",
+].join(", ");
+const DEFAULT_SHAPE_SELECTOR = [
+  "[data-ppt-shape]",
+  ".ppt-shape",
 ].join(", ");
 const DEFAULT_BACKGROUND_SELECTOR = [
   "[data-ppt-background]",
@@ -99,15 +83,20 @@ function usage() {
   console.log(`
 Usage:
   node scripts/html-to-pptx.js --html <input.html|url> --out <output.pptx>
+  node scripts/html-to-pptx.js --slides-dir <slides/> --out <output.pptx>
 
 Options:
   --slide-selector <css>      Slide selector. Default: ${DEFAULT_SLIDE_SELECTOR}
+  --slides-dir <dir>          Convert every .html file in a directory into one PPT slide each.
   --snapshot-selector <css>   Module/div screenshot selector.
+  --shape-selector <css>      Native PPT shape selector.
   --background-selector <css> Optional background-only screenshot selector.
   --text-selector <css>       Editable text selector.
   --width <px>                Browser viewport width. Default: 1280
   --height <px>               Browser viewport height. Default: 720
-  --settle <ms>               Wait after loading. Default: 300
+  --wait-until <event>        Page load event: load, domcontentloaded, or networkidle. Default: load
+  --image-decode-timeout <ms> Wait for <img> decode after load. Default: 10000
+  --settle <ms>               Extra wait after assets settle. Default: 100
   --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
   --template-pptx <path>      Match output slide size to an existing PPTX.
   --title <title>             PPTX document title.
@@ -116,7 +105,14 @@ Options:
   --text-width-buffer <ratio> Expand editable text boxes horizontally. Default: 0.35
   --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
   --text-y-nudge <px>         Shift editable text vertically in source pixels. Default: 0
-  --no-module-screenshots     Use one full-slide screenshot layer only.
+  --screenshot-scale <n>      Screenshot device scale factor. Default: 1.25
+  --no-module-screenshots     Legacy full-slide visual layer. Requires --allow-full-slide-image.
+  --allow-full-slide-image    Allow --no-module-screenshots to create one full-slide image.
+  --allow-large-snapshots     Allow explicit snapshot modules that cover most of a slide.
+  --no-native-safety          Disable native-object safety checks.
+  --auto-snapshots            Also screenshot unmarked visual divs/SVG/canvas as a legacy fallback.
+  --fast-images               Directly embed simple local/data <img> sources. Default.
+  --no-fast-images            Screenshot every <img> element to preserve exact CSS rendering.
   --visual-tables             Keep HTML tables as visual screenshots.
   --no-text                   Do not add editable text overlays.
   --strict-authoring          Fail on HTML authoring patterns that do not convert cleanly.
@@ -139,6 +135,9 @@ function parseArgs() {
     } else if (key === "--html" && next) {
       opts.html = next;
       i++;
+    } else if ((key === "--slides-dir" || key === "--slides") && next) {
+      opts.slidesDir = next;
+      i++;
     } else if (key === "--out" && next) {
       opts.out = next;
       i++;
@@ -147,6 +146,9 @@ function parseArgs() {
       i++;
     } else if (key === "--snapshot-selector" && next) {
       opts.snapshotSelector = next;
+      i++;
+    } else if (key === "--shape-selector" && next) {
+      opts.shapeSelector = next;
       i++;
     } else if (key === "--background-selector" && next) {
       opts.backgroundSelector = next;
@@ -159,6 +161,12 @@ function parseArgs() {
       i++;
     } else if (key === "--height" && next) {
       opts.height = Number(next);
+      i++;
+    } else if (key === "--wait-until" && next) {
+      opts.waitUntil = next;
+      i++;
+    } else if (key === "--image-decode-timeout" && next) {
+      opts.imageDecodeTimeoutMs = Number(next);
       i++;
     } else if (key === "--settle" && next) {
       opts.settleMs = Number(next);
@@ -187,8 +195,23 @@ function parseArgs() {
     } else if (key === "--text-y-nudge" && next) {
       opts.textYNudge = Number(next);
       i++;
+    } else if (key === "--screenshot-scale" && next) {
+      opts.screenshotScale = Number(next);
+      i++;
     } else if (key === "--no-module-screenshots") {
       opts.moduleScreenshots = false;
+    } else if (key === "--allow-full-slide-image") {
+      opts.allowFullSlideImage = true;
+    } else if (key === "--allow-large-snapshots") {
+      opts.allowLargeSnapshots = true;
+    } else if (key === "--no-native-safety") {
+      opts.nativeSafety = false;
+    } else if (key === "--auto-snapshots") {
+      opts.autoSnapshots = true;
+    } else if (key === "--fast-images") {
+      opts.fastImages = true;
+    } else if (key === "--no-fast-images") {
+      opts.fastImages = false;
     } else if (key === "--native-tables") {
       opts.nativeTables = true;
     } else if (key === "--visual-tables") {
@@ -214,14 +237,18 @@ function parseArgs() {
 function defaultOptions() {
   return {
     html: "",
+    slidesDir: "",
     out: "./output/html-export.pptx",
     slideSelector: DEFAULT_SLIDE_SELECTOR,
     snapshotSelector: DEFAULT_SNAPSHOT_SELECTOR,
+    shapeSelector: DEFAULT_SHAPE_SELECTOR,
     backgroundSelector: DEFAULT_BACKGROUND_SELECTOR,
     textSelector: DEFAULT_TEXT_SELECTOR,
     width: 1280,
     height: 720,
-    settleMs: 300,
+    waitUntil: "load",
+    imageDecodeTimeoutMs: 10000,
+    settleMs: 100,
     browserChannel: "",
     templatePptx: "",
     title: "",
@@ -230,7 +257,13 @@ function defaultOptions() {
     textWidthBuffer: 0.35,
     textXNudge: 0,
     textYNudge: 0,
+    screenshotScale: 1.25,
     moduleScreenshots: true,
+    allowFullSlideImage: false,
+    allowLargeSnapshots: false,
+    nativeSafety: true,
+    autoSnapshots: false,
+    fastImages: true,
     nativeTables: true,
     editableText: true,
     strictAuthoring: false,
@@ -241,18 +274,30 @@ function defaultOptions() {
 }
 
 function validateOptions(opts, printUsage = false) {
-  if (!opts.html) {
+  opts.slidesDir = String(opts.slidesDir || "").trim();
+  if (!opts.html && !opts.slidesDir) {
     if (printUsage) usage();
-    throw new Error("Missing required --html argument.");
+    throw new Error("Missing required --html or --slides-dir argument.");
+  }
+  if (opts.html && opts.slidesDir) {
+    throw new Error("Use either --html or --slides-dir, not both.");
   }
   if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 1280;
   if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 720;
-  if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 300;
+  opts.waitUntil = String(opts.waitUntil || "load").trim().toLowerCase();
+  if (!["load", "domcontentloaded", "networkidle"].includes(opts.waitUntil)) opts.waitUntil = "load";
+  if (!Number.isFinite(opts.imageDecodeTimeoutMs) || opts.imageDecodeTimeoutMs < 0) opts.imageDecodeTimeoutMs = 10000;
+  if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 100;
   if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
   opts.forceFontFace = String(opts.forceFontFace || "").trim();
   if (!Number.isFinite(opts.textWidthBuffer) || opts.textWidthBuffer < 0) opts.textWidthBuffer = 0.35;
   if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;
   if (!Number.isFinite(opts.textYNudge)) opts.textYNudge = 0;
+  if (!Number.isFinite(opts.screenshotScale) || opts.screenshotScale <= 0) opts.screenshotScale = 1.25;
+  opts.screenshotScale = clamp(opts.screenshotScale, 1, 2);
+  if (opts.moduleScreenshots === false && !opts.allowFullSlideImage) {
+    throw new Error("--no-module-screenshots would create one full-slide image. Add --allow-full-slide-image only when this raster layer is intentional.");
+  }
 
   return opts;
 }
@@ -284,6 +329,59 @@ function inputToUrl(input) {
     throw new Error(`HTML input not found: ${resolved}`);
   }
   return pathToFileURL(resolved).href;
+}
+
+function htmlInputsForOptions(opts) {
+  if (!opts.slidesDir) {
+    return [{ label: opts.html, url: inputToUrl(opts.html) }];
+  }
+  const slidesDir = resolveUserPath(opts.slidesDir);
+  if (!fs.existsSync(slidesDir) || !fs.statSync(slidesDir).isDirectory()) {
+    throw new Error(`Slides directory not found: ${slidesDir}`);
+  }
+  const files = fs.readdirSync(slidesDir)
+    .filter(name => /\.html?$/i.test(name))
+    .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true, sensitivity: "base" }));
+  if (files.length === 0) {
+    throw new Error(`Slides directory has no .html files: ${slidesDir}`);
+  }
+  return files.map(name => {
+    const filePath = path.join(slidesDir, name);
+    return { label: name, url: pathToFileURL(filePath).href, filePath };
+  });
+}
+
+function imageInputFromSource(src) {
+  const value = String(src || "").trim();
+  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(value)) return { data: value };
+  if (/^file:\/\//i.test(value)) {
+    try {
+      const filePath = fileURLToPath(value);
+      if (fs.existsSync(filePath)) return { path: filePath };
+    } catch (_) {
+      return null;
+    }
+  }
+  if (path.isAbsolute(value) && fs.existsSync(value)) return { path: value };
+  return null;
+}
+
+async function waitForPageAssets(page, timeoutMs) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return true;
+  const timeout = new Promise(resolve => setTimeout(() => resolve(false), timeoutMs));
+  const ready = page.evaluate(async () => {
+    const images = Array.from(document.images || []);
+    await Promise.all(images.map(img => {
+      if (img.complete && img.naturalWidth > 0) return true;
+      if (typeof img.decode === "function") return img.decode().catch(() => true);
+      return new Promise(resolve => {
+        img.addEventListener("load", () => resolve(true), { once: true });
+        img.addEventListener("error", () => resolve(true), { once: true });
+      });
+    }));
+    return true;
+  });
+  return Promise.race([ready, timeout]);
 }
 
 async function applyTemplateSlideSize(templatePath) {
@@ -470,8 +568,8 @@ async function launchBrowser(chromium, preferredChannel) {
   throw new Error(`Unable to launch a Chromium browser. Tried ${errors.join("; ")}`);
 }
 
-async function markSlides(page, slideSelector) {
-  const count = await page.evaluate((selector) => {
+async function markSlides(page, slideSelector, startIndex = 0) {
+  const count = await page.evaluate(({ selector, startIndex }) => {
     function visible(el) {
       const style = window.getComputedStyle(el);
       const rect = el.getBoundingClientRect();
@@ -486,17 +584,19 @@ async function markSlides(page, slideSelector) {
     if (slides.length === 0) slides = [document.body];
 
     slides.forEach((slide, index) => {
-      slide.setAttribute("data-pptx-slide-index", String(index));
+      slide.setAttribute("data-pptx-slide-index", String(startIndex + index));
     });
 
     return slides.length;
-  }, slideSelector);
+  }, { selector: slideSelector, startIndex });
 
   return count;
 }
 
 async function analyzeSlide(page, index, opts) {
-  return page.evaluate(({ index, snapshotSelector, backgroundSelector, textSelector, moduleScreenshots, editableText, nativeTables, strictAuthoring }) => {
+  return page.evaluate(({ index, snapshotSelector, shapeSelector, backgroundSelector, textSelector, moduleScreenshots, autoSnapshots, editableText, nativeTables, strictAuthoring, fastImages, allowLargeSnapshots }) => {
+    let orderedElements = [];
+
     function visible(el) {
       const style = window.getComputedStyle(el);
       const rect = el.getBoundingClientRect();
@@ -517,6 +617,10 @@ async function analyzeSlide(page, index, opts) {
         right: rect.right,
         bottom: rect.bottom,
       };
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
     }
 
     function hasText(el) {
@@ -603,6 +707,16 @@ async function analyzeSlide(page, index, opts) {
 
     function transparentBackground(value) {
       return !value || value === "transparent" || /rgba?\(0,\s*0,\s*0,\s*0\)/i.test(value);
+    }
+
+    function cssAlpha(value) {
+      if (transparentBackground(value)) return 0;
+      const rgba = String(value || "").match(/rgba?\(([^)]+)\)/i);
+      if (!rgba) return 1;
+      const parts = rgba[1].split(",").map(part => part.trim());
+      if (parts.length < 4) return 1;
+      const alpha = Number(parts[3]);
+      return Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
     }
 
     function solidColor(value) {
@@ -741,6 +855,365 @@ async function analyzeSlide(page, index, opts) {
         hasVisiblePseudo(el, "::after");
     }
 
+    function matchesSelector(el, selector) {
+      if (!selector) return false;
+      try {
+        return el.matches(selector);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function domOrder(el) {
+      const indexOfEl = orderedElements.indexOf(el);
+      return indexOfEl >= 0 ? indexOfEl : 0;
+    }
+
+    function visibleBorderSides(style) {
+      return ["Top", "Right", "Bottom", "Left"].filter(side => {
+        const width = parseFloat(style[`border${side}Width`]);
+        const borderStyle = style[`border${side}Style`];
+        const color = style[`border${side}Color`];
+        return Number.isFinite(width) && width > 0 &&
+          borderStyle !== "none" &&
+          borderStyle !== "hidden" &&
+          !transparentBackground(color);
+      });
+    }
+
+    function firstVisibleBorderColor(style, sides) {
+      const side = sides[0];
+      return side ? style[`border${side}Color`] : "";
+    }
+
+    function firstVisibleBorderStyle(style, sides) {
+      const side = sides[0];
+      return side ? style[`border${side}Style`] : "";
+    }
+
+    function maxBorderWidth(style, sides) {
+      return sides.reduce((max, side) => Math.max(max, parseFloat(style[`border${side}Width`]) || 0), 0);
+    }
+
+    function maxRadius(style) {
+      return Math.max(
+        parseFloat(style.borderTopLeftRadius) || 0,
+        parseFloat(style.borderTopRightRadius) || 0,
+        parseFloat(style.borderBottomRightRadius) || 0,
+        parseFloat(style.borderBottomLeftRadius) || 0
+      );
+    }
+
+    function parseCssShadow(value) {
+      if (!value || value === "none") return null;
+      const shadows = String(value)
+        .split(/,(?![^()]*\))/)
+        .map(part => part.trim())
+        .filter(Boolean);
+      const raw = shadows.find(part => !/\binset\b/i.test(part));
+      if (!raw) return null;
+
+      const colorMatch = raw.match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/);
+      const color = colorMatch ? colorMatch[0] : "rgba(0, 0, 0, 0.25)";
+      const numericPart = colorMatch ? raw.replace(colorMatch[0], " ") : raw;
+      const nums = (numericPart.match(/-?\d*\.?\d+px/g) || []).map(item => parseFloat(item));
+      if (nums.length < 2) return null;
+
+      return {
+        color: solidColor(color) || "rgb(0, 0, 0)",
+        alpha: cssAlpha(color),
+        offsetX: nums[0] || 0,
+        offsetY: nums[1] || 0,
+        blur: nums[2] || 0,
+      };
+    }
+
+    function isNativeShapeCandidate(el, options = {}) {
+      const allowSnapshotMarked = Boolean(options.allowSnapshotMarked);
+      if (!/^(DIV|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|FIGURE|SPAN|HR)$/i.test(el.tagName)) return false;
+      if (el === slide || el.closest("[data-ppt-no-shape], [data-ppt-no-image], [aria-hidden='true']")) return false;
+      if (nativeTables && el.closest("table")) return false;
+      if (!allowSnapshotMarked &&
+          !el.hasAttribute("data-pptx-bypassed-snapshot") &&
+          (matchesSelector(el, backgroundSelector) || matchesSelector(el, snapshotSelector))) return false;
+
+      const style = window.getComputedStyle(el);
+      const rect = rectFor(el);
+      if (rect.width < 2 || rect.height < 2) return false;
+      if (style.backgroundImage && style.backgroundImage !== "none") return false;
+      if ((style.clipPath && style.clipPath !== "none") || (style.maskImage && style.maskImage !== "none")) return false;
+      if (hasVisiblePseudo(el, "::before") || hasVisiblePseudo(el, "::after")) return false;
+
+      const explicit = matchesSelector(el, shapeSelector);
+      const hasBg = !transparentBackground(style.backgroundColor);
+      const borderSides = visibleBorderSides(style);
+      return explicit || hasBg || borderSides.length > 0 || maxRadius(style) > 0;
+    }
+
+    function nativeShapeInfo(el, shapeIndex) {
+      const style = window.getComputedStyle(el);
+      const rect = rectFor(el);
+      const borderSides = visibleBorderSides(style);
+      const borderColor = firstVisibleBorderColor(style, borderSides);
+      const borderStyle = firstVisibleBorderStyle(style, borderSides);
+      const borderWidth = maxBorderWidth(style, borderSides);
+      const radiusPx = maxRadius(style);
+      const minSide = Math.max(1, Math.min(rect.width, rect.height));
+      const isHorizontalLine = rect.height <= 4 && rect.width >= 8 && rect.width / Math.max(1, rect.height) >= 4;
+      const isVerticalLine = rect.width <= 4 && rect.height >= 8 && rect.height / Math.max(1, rect.width) >= 4;
+      const opacity = Number.isFinite(parseFloat(style.opacity)) ? parseFloat(style.opacity) : 1;
+      let shapeType = "rect";
+      if (isHorizontalLine || isVerticalLine) shapeType = "line";
+      else if (radiusPx >= minSide * 0.45) shapeType = "oval";
+      else if (radiusPx > 0) shapeType = "roundRect";
+
+      return {
+        index: shapeIndex,
+        source: descriptorFor(el),
+        locator: `data-pptx-shape-index="${index}-${shapeIndex}"`,
+        rect,
+        order: domOrder(el),
+        shapeType,
+        reason: el.hasAttribute("data-pptx-bypassed-snapshot") ? "snapshot marker bypassed for native shape"
+          : matchesSelector(el, shapeSelector) ? "shape selector" : "auto native shape",
+        style: {
+          backgroundColor: solidColor(style.backgroundColor),
+          fillAlpha: cssAlpha(style.backgroundColor) * opacity,
+          borderColor: solidColor(borderColor),
+          borderStyle,
+          borderWidth,
+          borderAlpha: cssAlpha(borderColor) * opacity,
+          radiusPx,
+          shadow: parseCssShadow(style.boxShadow),
+          rotate: normalizeRotation(writingModeRotation(style.writingMode || "") || rotationFromTransform(style.transform || "")),
+        },
+      };
+    }
+
+    function nativeImageInfo(el, imageIndex) {
+      const style = window.getComputedStyle(el);
+      const src = el.currentSrc || el.src || el.getAttribute("src") || "";
+      const objectFit = style.objectFit || "fill";
+      const opacity = Number.isFinite(parseFloat(style.opacity)) ? parseFloat(style.opacity) : 1;
+      const borderSides = visibleBorderSides(style);
+      const hasRadius = maxRadius(style) > 0;
+      const hasBorder = borderSides.length > 0 || (style.borderImageSource && style.borderImageSource !== "none");
+      const hasFilter = (style.filter && style.filter !== "none") ||
+        (style.backdropFilter && style.backdropFilter !== "none");
+      const hasMaskOrClip = (style.clipPath && style.clipPath !== "none") ||
+        (style.maskImage && style.maskImage !== "none");
+      const simpleSource = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(src) ||
+        (/^file:\/\//i.test(src) && !/\.svg(?:[?#].*)?$/i.test(src));
+      const direct = Boolean(fastImages && simpleSource && opacity >= 0.999 &&
+        !hasRadius && !hasBorder && !hasFilter && !hasMaskOrClip &&
+        (!objectFit || objectFit === "fill"));
+      return {
+        index: imageIndex,
+        source: descriptorFor(el),
+        locator: `data-pptx-image-index="${index}-${imageIndex}"`,
+        rect: rectFor(el),
+        order: domOrder(el),
+        alt: el.getAttribute("alt") || "",
+        src,
+        direct,
+        reason: direct ? "<img> direct source" : "<img> css screenshot",
+        style: {
+          shadow: parseCssShadow(style.boxShadow),
+          rotate: normalizeRotation(writingModeRotation(style.writingMode || "") || rotationFromTransform(style.transform || "")),
+        },
+      };
+    }
+
+    function paintForSvg(el) {
+      const style = window.getComputedStyle(el);
+      const stroke = style.stroke && style.stroke !== "none" ? style.stroke : "";
+      const fill = style.fill && style.fill !== "none" ? style.fill : "";
+      const opacity = Number.isFinite(parseFloat(style.opacity)) ? parseFloat(style.opacity) : 1;
+      const strokeOpacity = Number.isFinite(parseFloat(style.strokeOpacity)) ? parseFloat(style.strokeOpacity) : 1;
+      const fillOpacity = Number.isFinite(parseFloat(style.fillOpacity)) ? parseFloat(style.fillOpacity) : 1;
+      return {
+        strokeColor: solidColor(stroke),
+        strokeAlpha: cssAlpha(stroke || "rgb(0,0,0)") * strokeOpacity * opacity,
+        strokeWidth: numericStyleValue(style.strokeWidth) || 1.5,
+        strokeDasharray: style.strokeDasharray || "",
+        strokeLinecap: style.strokeLinecap || "round",
+        fillColor: solidColor(fill),
+        fillAlpha: cssAlpha(fill || "rgb(0,0,0)") * fillOpacity * opacity,
+      };
+    }
+
+    function svgPoint(svg, el, x, y) {
+      const point = svg.createSVGPoint();
+      point.x = Number(x) || 0;
+      point.y = Number(y) || 0;
+      const matrix = el.getScreenCTM && el.getScreenCTM();
+      if (!matrix) return null;
+      const out = point.matrixTransform(matrix);
+      return { x: out.x, y: out.y };
+    }
+
+    function svgRectPrimitive(svg, el) {
+      const paint = paintForSvg(el);
+      const x = numericStyleValue(el.getAttribute("x"));
+      const y = numericStyleValue(el.getAttribute("y"));
+      const w = numericStyleValue(el.getAttribute("width"));
+      const h = numericStyleValue(el.getAttribute("height"));
+      if (w <= 0 || h <= 0) return null;
+      const p1 = svgPoint(svg, el, x, y);
+      const p2 = svgPoint(svg, el, x + w, y + h);
+      if (!p1 || !p2) return null;
+      const rx = Math.max(
+        numericStyleValue(el.getAttribute("rx")),
+        numericStyleValue(el.getAttribute("ry"))
+      );
+      return {
+        kind: rx > 0 ? "roundRect" : "rect",
+        rect: {
+          left: Math.min(p1.x, p2.x),
+          top: Math.min(p1.y, p2.y),
+          width: Math.abs(p2.x - p1.x),
+          height: Math.abs(p2.y - p1.y),
+          right: Math.max(p1.x, p2.x),
+          bottom: Math.max(p1.y, p2.y),
+        },
+        paint,
+        radiusPx: rx,
+      };
+    }
+
+    function svgOvalPrimitive(svg, el) {
+      const paint = paintForSvg(el);
+      const isCircle = /^CIRCLE$/i.test(el.tagName);
+      const cx = numericStyleValue(el.getAttribute("cx"));
+      const cy = numericStyleValue(el.getAttribute("cy"));
+      const rx = isCircle ? numericStyleValue(el.getAttribute("r")) : numericStyleValue(el.getAttribute("rx"));
+      const ry = isCircle ? numericStyleValue(el.getAttribute("r")) : numericStyleValue(el.getAttribute("ry"));
+      if (rx <= 0 || ry <= 0) return null;
+      const p1 = svgPoint(svg, el, cx - rx, cy - ry);
+      const p2 = svgPoint(svg, el, cx + rx, cy + ry);
+      if (!p1 || !p2) return null;
+      return {
+        kind: "oval",
+        rect: {
+          left: Math.min(p1.x, p2.x),
+          top: Math.min(p1.y, p2.y),
+          width: Math.abs(p2.x - p1.x),
+          height: Math.abs(p2.y - p1.y),
+          right: Math.max(p1.x, p2.x),
+          bottom: Math.max(p1.y, p2.y),
+        },
+        paint,
+      };
+    }
+
+    function pointsFromList(svg, el) {
+      const attr = el.getAttribute("points") || "";
+      const nums = (attr.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || []).map(Number);
+      const points = [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const point = svgPoint(svg, el, nums[i], nums[i + 1]);
+        if (point) points.push(point);
+      }
+      return points;
+    }
+
+    function svgLinePrimitive(svg, el) {
+      const p1 = svgPoint(svg, el, el.getAttribute("x1"), el.getAttribute("y1"));
+      const p2 = svgPoint(svg, el, el.getAttribute("x2"), el.getAttribute("y2"));
+      if (!p1 || !p2) return null;
+      return { kind: "polyline", points: [p1, p2], paint: paintForSvg(el), closed: false };
+    }
+
+    function svgPolylinePrimitive(svg, el) {
+      const points = pointsFromList(svg, el);
+      if (points.length < 2) return null;
+      return { kind: "polyline", points, paint: paintForSvg(el), closed: /^POLYGON$/i.test(el.tagName) };
+    }
+
+    function svgPathPrimitive(svg, el) {
+      if (typeof el.getTotalLength !== "function" || typeof el.getPointAtLength !== "function") return null;
+      const length = el.getTotalLength();
+      if (!Number.isFinite(length) || length <= 0) return null;
+      const samples = Math.max(2, Math.min(96, Math.ceil(length / 6)));
+      const points = [];
+      for (let i = 0; i <= samples; i++) {
+        const local = el.getPointAtLength((length * i) / samples);
+        const point = svgPoint(svg, el, local.x, local.y);
+        if (point) points.push(point);
+      }
+      if (points.length < 2) return null;
+      const d = el.getAttribute("d") || "";
+      return { kind: "polyline", points, paint: paintForSvg(el), closed: /z\s*$/i.test(d.trim()) };
+    }
+
+    function svgIconPrimitives(svg) {
+      const primitives = [];
+      const unsupported = [];
+      const els = Array.from(svg.querySelectorAll("line, polyline, polygon, rect, circle, ellipse, path"));
+      els.forEach(el => {
+        const tag = el.tagName.toUpperCase();
+        let primitive = null;
+        try {
+          if (tag === "LINE") primitive = svgLinePrimitive(svg, el);
+          else if (tag === "POLYLINE" || tag === "POLYGON") primitive = svgPolylinePrimitive(svg, el);
+          else if (tag === "RECT") primitive = svgRectPrimitive(svg, el);
+          else if (tag === "CIRCLE" || tag === "ELLIPSE") primitive = svgOvalPrimitive(svg, el);
+          else if (tag === "PATH") primitive = svgPathPrimitive(svg, el);
+        } catch (_) {
+          primitive = null;
+        }
+        if (primitive) primitives.push(primitive);
+        else unsupported.push(tag.toLowerCase());
+      });
+      if (els.length === 0) unsupported.push("empty-svg");
+      return { primitives, unsupported };
+    }
+
+    function hasUnsupportedSvgEffects(svg) {
+      return Boolean(svg.querySelector("filter, mask, clipPath, linearGradient, radialGradient, pattern, image, foreignObject"));
+    }
+
+    function nativeIconInfo(svg, iconIndex) {
+      const parsed = svgIconPrimitives(svg);
+      return {
+        index: iconIndex,
+        source: descriptorFor(svg),
+        locator: `data-pptx-icon-index="${index}-${iconIndex}"`,
+        rect: rectFor(svg),
+        order: domOrder(svg),
+        reason: hasUnsupportedSvgEffects(svg) ? "svg fallback" : "svg primitives",
+        primitives: parsed.primitives,
+        unsupported: parsed.unsupported,
+        fallback: hasUnsupportedSvgEffects(svg) || parsed.primitives.length === 0,
+      };
+    }
+
+    function forceSnapshot(el) {
+      return el.hasAttribute("data-ppt-force-snapshot") ||
+        el.hasAttribute("data-ppt-allow-snapshot") ||
+        el.hasAttribute("data-ppt-allow-large-snapshot");
+    }
+
+    function containsRasterRequiredDescendant(el) {
+      if (el.querySelector("canvas, video, foreignObject")) return true;
+      return Array.from(el.querySelectorAll("svg")).some(svg => hasUnsupportedSvgEffects(svg));
+    }
+
+    function shouldBypassSnapshotForNativeShape(el) {
+      return !forceSnapshot(el) &&
+        isNativeShapeCandidate(el, { allowSnapshotMarked: true }) &&
+        !containsRasterRequiredDescendant(el);
+    }
+
+    function areaRatioFor(rect) {
+      const slideArea = Math.max(1, slideRect.width * slideRect.height);
+      return clamp((rect.width * rect.height) / slideArea, 0, 1);
+    }
+
+    function allowsLargeSnapshot(el) {
+      return Boolean(allowLargeSnapshots || el.hasAttribute("data-ppt-allow-large-snapshot"));
+    }
+
     function visualChildrenOf(el) {
       return Array.from(el.children).filter(child => visible(child) && hasVisualBox(child));
     }
@@ -785,6 +1258,7 @@ async function analyzeSlide(page, index, opts) {
         alignItems: style.alignItems,
         lineHeight: style.lineHeight,
         textTransform: style.textTransform,
+        textShadow: parseCssShadow(style.textShadow),
         writingMode,
         transform,
         rotate,
@@ -802,6 +1276,7 @@ async function analyzeSlide(page, index, opts) {
         fontStyle: style.fontStyle,
         letterSpacing: style.letterSpacing,
         opacity: style.opacity,
+        textShadow: style.textShadow,
       };
     }
 
@@ -983,6 +1458,7 @@ async function analyzeSlide(page, index, opts) {
 
     const slide = document.querySelector(`[data-pptx-slide-index="${index}"]`);
     if (!slide) throw new Error(`Slide ${index + 1} was not found.`);
+    orderedElements = Array.from(slide.querySelectorAll("*"));
 
     const slideRect = rectFor(slide);
     const slideStyle = window.getComputedStyle(slide);
@@ -1009,16 +1485,22 @@ async function analyzeSlide(page, index, opts) {
     });
 
     let snapshotEls = [];
+    let bypassedSnapshotEls = [];
     if (moduleScreenshots && snapshotSelector) {
-      const explicit = Array.from(slide.querySelectorAll(snapshotSelector))
+      const explicitRaw = Array.from(slide.querySelectorAll(snapshotSelector))
         .filter(el => visible(el) && el !== slide && (!nativeTables || !el.closest("table")))
         .filter(el => !backgroundEls.some(bg => bg === el || bg.contains(el)));
+      bypassedSnapshotEls = explicitRaw.filter(shouldBypassSnapshotForNativeShape);
+      bypassedSnapshotEls.forEach(el => el.setAttribute("data-pptx-bypassed-snapshot", "1"));
+      const explicit = explicitRaw.filter(el => !bypassedSnapshotEls.includes(el));
       const autoSelector = nativeTables
         ? "div, section, article, aside, header, footer, figure, img, svg, canvas, video, [role='img']"
         : "div, section, article, aside, header, footer, figure, table, img, svg, canvas, video, [role='img']";
-      const automatic = Array.from(slide.querySelectorAll(autoSelector))
-        .filter(el => visible(el) && isAutoSnapshotCandidate(el))
-        .filter(el => !backgroundEls.some(bg => bg === el || bg.contains(el)));
+      const automatic = autoSnapshots
+        ? Array.from(slide.querySelectorAll(autoSelector))
+          .filter(el => visible(el) && isAutoSnapshotCandidate(el))
+          .filter(el => !backgroundEls.some(bg => bg === el || bg.contains(el)))
+        : [];
       const raw = Array.from(new Set([...explicit, ...automatic]));
       snapshotEls = raw.filter(el => hasOwnVisualSurface(el) || !raw.some(other => other !== el && other.contains(el)))
         .filter(el => !tables.some(table => table.rect.left >= rectFor(el).left &&
@@ -1029,6 +1511,45 @@ async function analyzeSlide(page, index, opts) {
     }
     snapshotEls.forEach((el, shotIndex) => {
       el.setAttribute("data-pptx-shot-index", `${index}-${shotIndex}`);
+    });
+
+    const capturedRoots = [...backgroundEls, ...snapshotEls];
+    const isInCapturedRoot = el => capturedRoots.some(root => root === el || root.contains(el));
+
+    const shapeSelectorCandidates = shapeSelector ? Array.from(slide.querySelectorAll(shapeSelector)) : [];
+    const nativeShapeCandidates = Array.from(new Set([
+      ...shapeSelectorCandidates,
+      ...Array.from(slide.querySelectorAll("div, section, article, aside, header, footer, figure, span, hr")),
+    ]));
+    const shapeEls = moduleScreenshots
+      ? nativeShapeCandidates
+        .filter(el => visible(el) && isNativeShapeCandidate(el))
+        .filter(el => !isInCapturedRoot(el))
+      : [];
+    shapeEls.forEach((el, shapeIndex) => {
+      el.setAttribute("data-pptx-shape-index", `${index}-${shapeIndex}`);
+    });
+
+    const imageEls = moduleScreenshots
+      ? Array.from(slide.querySelectorAll("img"))
+        .filter(el => visible(el) && el !== slide)
+        .filter(el => !el.closest("[data-ppt-no-image], [aria-hidden='true']"))
+        .filter(el => (!nativeTables || !el.closest("table")))
+        .filter(el => !isInCapturedRoot(el))
+      : [];
+    imageEls.forEach((el, imageIndex) => {
+      el.setAttribute("data-pptx-image-index", `${index}-${imageIndex}`);
+    });
+
+    const iconEls = moduleScreenshots
+      ? Array.from(slide.querySelectorAll("svg"))
+        .filter(el => visible(el) && el !== slide)
+        .filter(el => !el.closest("[data-ppt-no-icon], [data-ppt-no-image]"))
+        .filter(el => (!nativeTables || !el.closest("table")))
+        .filter(el => !isInCapturedRoot(el))
+      : [];
+    iconEls.forEach((el, iconIndex) => {
+      el.setAttribute("data-pptx-icon-index", `${index}-${iconIndex}`);
     });
 
     let textEls = [];
@@ -1072,7 +1593,7 @@ async function analyzeSlide(page, index, opts) {
     // Intentionally-excluded regions: feed the manifest and the debug overlay
     // (red boxes) so authors can see what was skipped.
     const skippedEls = Array.from(slide.querySelectorAll("[data-ppt-no-edit], [data-ppt-no-text], [aria-hidden='true']"))
-      .filter(el => visible(el) && el !== slide);
+      .filter(el => visible(el) && el !== slide && !el.hasAttribute("data-pptx-icon-index"));
     const skippedRoots = skippedEls.filter(el => !skippedEls.some(other => other !== el && other.contains(el)));
     const skipped = skippedRoots.map(el => {
       let reason = "data-ppt-no-edit";
@@ -1105,14 +1626,30 @@ async function analyzeSlide(page, index, opts) {
       snapshots: snapshotEls.map((el, shotIndex) => {
         const isExplicit = el.hasAttribute("data-ppt-component") ||
           el.hasAttribute("data-ppt-snapshot") || el.hasAttribute("data-ppt-module");
+        const rect = rectFor(el);
+        const areaRatio = areaRatioFor(rect);
         return {
           index: shotIndex,
           source: descriptorFor(el),
           locator: `data-pptx-shot-index="${index}-${shotIndex}"`,
-          rect: rectFor(el),
+          rect,
+          order: domOrder(el),
+          areaRatio,
+          large: areaRatio >= 0.8,
+          allowLarge: allowsLargeSnapshot(el),
+          containsText: hasText(el),
           reason: isExplicit ? "snapshot selector" : "auto visual surface",
         };
       }),
+      bypassedSnapshots: bypassedSnapshotEls.map(el => ({
+        source: descriptorFor(el),
+        rect: rectFor(el),
+        areaRatio: areaRatioFor(rectFor(el)),
+        reason: "simple snapshot marker bypassed for native shape",
+      })),
+      shapes: shapeEls.map(nativeShapeInfo),
+      images: imageEls.map(nativeImageInfo),
+      icons: iconEls.map(nativeIconInfo),
       tables,
       texts,
       placeholders,
@@ -1125,12 +1662,16 @@ async function analyzeSlide(page, index, opts) {
   }, {
     index,
     snapshotSelector: opts.snapshotSelector,
+    shapeSelector: opts.shapeSelector,
     backgroundSelector: opts.backgroundSelector,
     textSelector: opts.textSelector,
     moduleScreenshots: opts.moduleScreenshots,
+    autoSnapshots: opts.autoSnapshots,
     editableText: opts.editableText,
     nativeTables: opts.nativeTables,
     strictAuthoring: opts.strictAuthoring,
+    fastImages: opts.fastImages,
+    allowLargeSnapshots: opts.allowLargeSnapshots,
   });
 }
 
@@ -1238,19 +1779,48 @@ async function optimizeScreenshot(rawPath, { bgHex = "#ffffff", asJpeg = false, 
 }
 
 async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
+  const backgrounds = [];
+  const modules = [];
+  const pictures = [];
+  const iconFallbacks = [];
+  const screenshotImages = [];
+  const fallbackIcons = (analysis.icons || []).filter(item => item.fallback);
+
+  for (const image of analysis.images || []) {
+    const input = image.direct ? imageInputFromSource(image.src) : null;
+    if (input) {
+      pictures.push({
+        ...input,
+        rect: image.rect,
+        order: image.order,
+        style: image.style || {},
+        direct: true,
+      });
+    } else {
+      screenshotImages.push(image);
+    }
+  }
+
+  const needsScreenshots = !opts.moduleScreenshots ||
+    (analysis.backgrounds || []).length > 0 ||
+    (analysis.snapshots || []).length > 0 ||
+    screenshotImages.length > 0 ||
+    fallbackIcons.length > 0;
+  if (!needsScreenshots) return { backgrounds, modules, pictures, iconFallbacks };
+
   await prepareSlideForScreenshots(page, slideIndex, opts);
+  const bgHexValue = "#" + (analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "ffffff");
 
   // 背景图 flatten 到 slide 背景色：视觉上等价于原来的透明叠加(背景本就压在该色之上)。
   const bgHex = "#" + (analysis.slideBackgroundColor ? normalizeColor(analysis.slideBackgroundColor) : "ffffff");
 
-  const backgrounds = [];
   if (!opts.moduleScreenshots) {
     const slideLocator = page.locator(`[data-pptx-slide-index="${slideIndex}"]`);
     const fullSlidePath = path.join(assetsDir, `slide_${String(slideIndex + 1).padStart(2, "0")}_full.png`);
     await slideLocator.screenshot({ path: fullSlidePath, animations: "disabled" });
-    const optimized = await optimizeScreenshot(fullSlidePath, { bgHex, asJpeg: true });
+    const optimized = await optimizeScreenshot(fullSlidePath, { bgHex: bgHexValue, asJpeg: true });
     backgrounds.push({ path: optimized, rect: analysis.slideRect });
-    return { backgrounds, modules: [] };
+    return { backgrounds, modules: [], pictures: [], iconFallbacks: [] };
   }
 
   for (const background of analysis.backgrounds) {
@@ -1260,22 +1830,278 @@ async function captureSlideImages(page, slideIndex, analysis, assetsDir, opts) {
     );
     await page.locator(`[data-pptx-background-index="${slideIndex}-${background.index}"]`)
       .screenshot({ path: backgroundPath, animations: "disabled" });
-    const optimized = await optimizeScreenshot(backgroundPath, { bgHex, asJpeg: true });
+    const optimized = await optimizeScreenshot(backgroundPath, { bgHex: bgHexValue, asJpeg: true });
     backgrounds.push({ path: optimized, rect: background.rect });
   }
 
-  const modules = [];
   for (const snapshot of analysis.snapshots) {
     const modulePath = path.join(
       assetsDir,
       `slide_${String(slideIndex + 1).padStart(2, "0")}_module_${String(snapshot.index + 1).padStart(2, "0")}.png`
     );
     await screenshotSnapshotLayer(page, slideIndex, snapshot.index, modulePath);
-    const optimized = await optimizeScreenshot(modulePath, { bgHex, asJpeg: false });
-    modules.push({ path: optimized, rect: snapshot.rect });
+    const optimized = await optimizeScreenshot(modulePath, { bgHex: bgHexValue, asJpeg: false });
+    modules.push({ path: optimized, rect: snapshot.rect, order: snapshot.order });
   }
 
-  return { backgrounds, modules };
+  for (const image of screenshotImages) {
+    const imagePath = path.join(
+      assetsDir,
+      `slide_${String(slideIndex + 1).padStart(2, "0")}_image_${String(image.index + 1).padStart(2, "0")}.png`
+    );
+    await page.locator(`[data-pptx-image-index="${slideIndex}-${image.index}"]`)
+      .screenshot({ path: imagePath, animations: "disabled" });
+    const optimized = await optimizeScreenshot(imagePath, { bgHex: bgHexValue, asJpeg: false });
+    pictures.push({ path: optimized, rect: image.rect, order: image.order, style: image.style || {} });
+  }
+
+  for (const icon of fallbackIcons) {
+    const iconPath = path.join(
+      assetsDir,
+      `slide_${String(slideIndex + 1).padStart(2, "0")}_icon_${String(icon.index + 1).padStart(2, "0")}.png`
+    );
+    await page.locator(`[data-pptx-icon-index="${slideIndex}-${icon.index}"]`)
+      .screenshot({ path: iconPath, animations: "disabled" });
+    const optimized = await optimizeScreenshot(iconPath, { bgHex: bgHexValue, asJpeg: false });
+    iconFallbacks.push({ path: optimized, rect: icon.rect, order: icon.order, style: {} });
+  }
+
+  return { backgrounds, modules, pictures, iconFallbacks };
+}
+
+function alphaToTransparency(alpha) {
+  const bounded = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  return clamp(Math.round((1 - bounded) * 100), 0, 100);
+}
+
+function nativeLineWidthPt(px, slideRect) {
+  const width = Number.isFinite(px) && px > 0 ? px : 1;
+  return clamp(pxToPt(width, slideRect), 0.25, 8);
+}
+
+function shadowOptions(shadow, slideRect) {
+  if (!shadow || !Number.isFinite(shadow.alpha) || shadow.alpha <= 0) return null;
+  const offsetPx = Math.hypot(shadow.offsetX || 0, shadow.offsetY || 0);
+  let angle = Math.atan2(shadow.offsetY || 0, shadow.offsetX || 0) * (180 / Math.PI);
+  if (!Number.isFinite(angle)) angle = 90;
+  if (angle < 0) angle += 360;
+  return {
+    type: "outer",
+    color: normalizeColor(shadow.color),
+    opacity: clamp(shadow.alpha, 0, 1),
+    blur: clamp(pxToPt(shadow.blur || 0, slideRect), 0, 100),
+    offset: clamp(pxToPt(offsetPx, slideRect), 0, 200),
+    angle: clamp(Math.round(angle), 0, 359),
+    rotateWithShape: false,
+  };
+}
+
+function lineDashForCssStyle(style) {
+  if (style === "dashed") return "dash";
+  if (style === "dotted") return "sysDot";
+  if (style === "double") return "lgDash";
+  return "solid";
+}
+
+function nativeShapeType(pres, shapeType) {
+  if (shapeType === "roundRect") return pres.shapes.ROUNDED_RECTANGLE;
+  if (shapeType === "oval") return pres.shapes.OVAL;
+  if (shapeType === "line") return pres.shapes.LINE;
+  return pres.shapes.RECTANGLE;
+}
+
+function sourcePointToPpt(point, slideRect) {
+  const { x: sx, y: sy } = slideScale(slideRect);
+  return {
+    x: clamp((point.x - slideRect.left) * sx, 0, SLIDE_W_IN),
+    y: clamp((point.y - slideRect.top) * sy, 0, SLIDE_H_IN),
+  };
+}
+
+function sourcePointsRect(points) {
+  const xs = points.map(point => point.x);
+  const ys = points.map(point => point.y);
+  const left = Math.min(...xs);
+  const right = Math.max(...xs);
+  const top = Math.min(...ys);
+  const bottom = Math.max(...ys);
+  return { left, top, width: right - left, height: bottom - top, right, bottom };
+}
+
+function lineOptionsFromPaint(paint, slideRect) {
+  const source = paint || {};
+  const color = source.strokeColor || source.fillColor || "rgb(0,0,0)";
+  const alpha = source.strokeColor ? source.strokeAlpha : source.fillAlpha;
+  return {
+    color: normalizeColor(color),
+    width: nativeLineWidthPt(source.strokeWidth || 1.5, slideRect),
+    transparency: alphaToTransparency(alpha),
+    dashType: source.strokeDasharray && source.strokeDasharray !== "none" ? "dash" : "solid",
+  };
+}
+
+function fillOptionsFromPaint(paint) {
+  const source = paint || {};
+  if (source.fillColor && source.fillAlpha > 0) {
+    return {
+      color: normalizeColor(source.fillColor),
+      transparency: alphaToTransparency(source.fillAlpha),
+    };
+  }
+  return { color: "FFFFFF", transparency: 100 };
+}
+
+function addLineSegment(slide, pres, p1, p2, paint, slideRect) {
+  const a = sourcePointToPpt(p1, slideRect);
+  const b = sourcePointToPpt(p2, slideRect);
+  const w = b.x - a.x;
+  const h = b.y - a.y;
+  if (Math.abs(w) < 0.001 && Math.abs(h) < 0.001) return;
+  slide.addShape(pres.shapes.LINE, {
+    x: a.x,
+    y: a.y,
+    w,
+    h,
+    line: lineOptionsFromPaint(paint, slideRect),
+  });
+}
+
+function addCustomPolyline(slide, pres, primitive, slideRect) {
+  const points = primitive.points || [];
+  if (points.length < 2) return;
+  const sourceRect = sourcePointsRect(points);
+  if (sourceRect.width < 1 || sourceRect.height < 1) {
+    for (let i = 1; i < points.length; i++) addLineSegment(slide, pres, points[i - 1], points[i], primitive.paint, slideRect);
+    if (primitive.closed) addLineSegment(slide, pres, points[points.length - 1], points[0], primitive.paint, slideRect);
+    return;
+  }
+  const rect = toPptRect(sourceRect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+  const scale = slideScale(slideRect);
+  const customPoints = points.map((point, index) => ({
+    x: (point.x - sourceRect.left) * scale.x,
+    y: (point.y - sourceRect.top) * scale.y,
+    ...(index === 0 ? { moveTo: true } : {}),
+  }));
+  if (primitive.closed) customPoints.push({ close: true });
+  slide.addShape(pres.shapes.CUSTOM_GEOMETRY, {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    points: customPoints,
+    fill: primitive.closed ? fillOptionsFromPaint(primitive.paint) : { color: "FFFFFF", transparency: 100 },
+    line: lineOptionsFromPaint(primitive.paint, slideRect),
+  });
+}
+
+function addNativeIconPrimitive(slide, pres, primitive, slideRect) {
+  if (!primitive) return;
+  if (primitive.kind === "polyline") {
+    addCustomPolyline(slide, pres, primitive, slideRect);
+    return;
+  }
+  const rect = toPptRect(primitive.rect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+  const type = primitive.kind === "oval"
+    ? pres.shapes.OVAL
+    : primitive.kind === "roundRect"
+      ? pres.shapes.ROUNDED_RECTANGLE
+      : pres.shapes.RECTANGLE;
+  const options = {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    fill: fillOptionsFromPaint(primitive.paint),
+    line: lineOptionsFromPaint(primitive.paint, slideRect),
+  };
+  if (primitive.kind === "roundRect" && primitive.radiusPx > 0) {
+    const scale = slideScale(slideRect);
+    options.rectRadius = Math.min(rect.w, rect.h, primitive.radiusPx * ((scale.x + scale.y) / 2));
+  }
+  slide.addShape(type, options);
+}
+
+function addNativeIcon(slide, pres, icon, slideRect) {
+  if (!icon || icon.fallback) return;
+  (icon.primitives || []).forEach(primitive => addNativeIconPrimitive(slide, pres, primitive, slideRect));
+}
+
+function addNativeShape(slide, pres, item, slideRect) {
+  const rect = toPptRect(item.rect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+
+  const style = item.style || {};
+  const fillColor = style.backgroundColor ? normalizeColor(style.backgroundColor) : "";
+  const borderColor = style.borderColor ? normalizeColor(style.borderColor) : "";
+  const shape = nativeShapeType(pres, item.shapeType);
+
+  if (item.shapeType === "line") {
+    const horizontal = item.rect.width >= item.rect.height;
+    const lineColor = borderColor || fillColor || "000000";
+    const alpha = borderColor ? style.borderAlpha : style.fillAlpha;
+    slide.addShape(shape, {
+      x: horizontal ? rect.x : rect.x + rect.w / 2,
+      y: horizontal ? rect.y + rect.h / 2 : rect.y,
+      w: horizontal ? rect.w : 0,
+      h: horizontal ? 0 : rect.h,
+      line: {
+        color: lineColor,
+        width: nativeLineWidthPt(style.borderWidth || Math.min(item.rect.width, item.rect.height), slideRect),
+        dashType: lineDashForCssStyle(style.borderStyle),
+        transparency: alphaToTransparency(alpha),
+      },
+      ...(shadowOptions(style.shadow, slideRect) ? { shadow: shadowOptions(style.shadow, slideRect) } : {}),
+      ...(Number.isFinite(style.rotate) && Math.abs(style.rotate) >= 0.01 ? { rotate: style.rotate } : {}),
+    });
+    return;
+  }
+
+  const hasFill = Boolean(fillColor) && style.fillAlpha > 0;
+  const hasBorder = Boolean(borderColor) && style.borderWidth > 0 && style.borderAlpha > 0;
+  const options = {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    fill: hasFill
+      ? { color: fillColor, transparency: alphaToTransparency(style.fillAlpha) }
+      : { color: "FFFFFF", transparency: 100 },
+    line: hasBorder
+      ? {
+        color: borderColor,
+        width: nativeLineWidthPt(style.borderWidth, slideRect),
+        dashType: lineDashForCssStyle(style.borderStyle),
+        transparency: alphaToTransparency(style.borderAlpha),
+      }
+      : { color: hasFill ? fillColor : "FFFFFF", transparency: 100 },
+    ...(shadowOptions(style.shadow, slideRect) ? { shadow: shadowOptions(style.shadow, slideRect) } : {}),
+    ...(Number.isFinite(style.rotate) && Math.abs(style.rotate) >= 0.01 ? { rotate: style.rotate } : {}),
+  };
+
+  if (item.shapeType === "roundRect" && style.radiusPx > 0) {
+    const scale = slideScale(slideRect);
+    options.rectRadius = Math.min(rect.w, rect.h, style.radiusPx * ((scale.x + scale.y) / 2));
+  }
+
+  slide.addShape(shape, options);
+}
+
+function addNativePicture(slide, item, slideRect) {
+  const rect = toPptRect(item.rect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+  const style = item.style || {};
+  const source = item.data ? { data: item.data } : { path: item.path };
+  slide.addImage({
+    ...source,
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    ...(shadowOptions(style.shadow, slideRect) ? { shadow: shadowOptions(style.shadow, slideRect) } : {}),
+    ...(Number.isFinite(style.rotate) && Math.abs(style.rotate) >= 0.01 ? { rotate: style.rotate } : {}),
+  });
 }
 
 function textOptionStyle(style, slideRect, opts) {
@@ -1296,6 +2122,20 @@ function textOptionStyle(style, slideRect, opts) {
     italic: style.fontStyle === "italic" || style.fontStyle === "oblique",
     transparency: clamp(Math.round((1 - opacity) * 100), 0, 100),
   };
+  if (style.textShadow) {
+    const isGlow = Math.hypot(style.textShadow.offsetX || 0, style.textShadow.offsetY || 0) <= 1 &&
+      (style.textShadow.blur || 0) > 0;
+    if (isGlow) {
+      options.glow = {
+        color: normalizeColor(style.textShadow.color),
+        opacity: clamp(style.textShadow.alpha, 0, 1),
+        size: clamp(pxToPt(style.textShadow.blur, slideRect), 0, 100),
+      };
+    } else {
+      const shadow = shadowOptions(style.textShadow, slideRect);
+      if (shadow) options.shadow = shadow;
+    }
+  }
   if (charSpacing !== 0) options.charSpacing = charSpacing;
   return options;
 }
@@ -1586,8 +2426,9 @@ function collectFontStats(analysis, opts) {
 }
 
 // Reduce a slide's analysis into the decision manifest: one entry per element
-// recording how it was routed (editable-text / snapshot / background / table /
-// skipped), its source locator, source-px and PPT-inch rects, and reason.
+// recording how it was routed (editable-text / native-shape / native-image /
+// snapshot / background / table / skipped), its source locator, source-px and
+// PPT-inch rects, and reason.
 function buildSlideManifest(slideNo, analysis) {
   const srcRect = rect => ({
     left: Math.round(rect.left),
@@ -1599,6 +2440,7 @@ function buildSlideManifest(slideNo, analysis) {
     const p = toPptRect(rect, analysis.slideRect);
     return { x: round3(p.x), y: round3(p.y), w: round3(p.w), h: round3(p.h) };
   };
+  const areaRatio = rect => round3(rectAreaRatio(rect, analysis.slideRect));
 
   const elements = [];
   analysis.backgrounds.forEach(el => elements.push({
@@ -1609,6 +2451,36 @@ function buildSlideManifest(slideNo, analysis) {
   analysis.snapshots.forEach(el => elements.push({
     kind: "snapshot", decision: "snapshot",
     source: el.source, locator: el.locator, reason: el.reason,
+    areaRatio: Number.isFinite(el.areaRatio) ? round3(el.areaRatio) : areaRatio(el.rect),
+    large: Boolean(el.large),
+    allowLarge: Boolean(el.allowLarge),
+    containsText: Boolean(el.containsText),
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  (analysis.bypassedSnapshots || []).forEach(el => elements.push({
+    kind: "snapshot-bypass", decision: "snapshot-bypassed",
+    source: el.source, reason: el.reason,
+    areaRatio: Number.isFinite(el.areaRatio) ? round3(el.areaRatio) : areaRatio(el.rect),
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  (analysis.shapes || []).forEach(el => elements.push({
+    kind: "shape", decision: "native-shape",
+    source: el.source, locator: el.locator, reason: el.reason,
+    shapeType: el.shapeType,
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  (analysis.images || []).forEach(el => elements.push({
+    kind: "image", decision: "native-image",
+    source: el.source, locator: el.locator, reason: el.reason,
+    alt: el.alt,
+    direct: Boolean(el.direct),
+    rect: srcRect(el.rect), pptRect: pptRect(el.rect),
+  }));
+  (analysis.icons || []).forEach(el => elements.push({
+    kind: "icon", decision: el.fallback ? "svg-fallback-image" : "native-icon",
+    source: el.source, locator: el.locator, reason: el.reason,
+    primitives: Array.isArray(el.primitives) ? el.primitives.length : 0,
+    unsupported: el.unsupported || [],
     rect: srcRect(el.rect), pptRect: pptRect(el.rect),
   }));
   analysis.tables.forEach(table => elements.push({
@@ -1629,7 +2501,63 @@ function buildSlideManifest(slideNo, analysis) {
     rect: srcRect(item.rect), pptRect: pptRect(item.rect),
   }));
 
-  return { slide: slideNo, elements };
+  return {
+    slide: slideNo,
+    elements,
+    raster: rasterStatsForAnalysis(analysis),
+  };
+}
+
+function rectAreaRatio(rect, slideRect) {
+  if (!rect || !slideRect) return 0;
+  const slideArea = Math.max(1, slideRect.width * slideRect.height);
+  return clamp((rect.width * rect.height) / slideArea, 0, 1);
+}
+
+function rasterStatsForAnalysis(analysis) {
+  const snapshots = analysis.snapshots || [];
+  const coverage = snapshots.reduce((total, item) => total + (Number.isFinite(item.areaRatio) ? item.areaRatio : rectAreaRatio(item.rect, analysis.slideRect)), 0);
+  const maxCoverage = snapshots.reduce((max, item) => Math.max(max, Number.isFinite(item.areaRatio) ? item.areaRatio : rectAreaRatio(item.rect, analysis.slideRect)), 0);
+  const largeSnapshots = snapshots.filter(item => (item.large || (Number.isFinite(item.areaRatio) && item.areaRatio >= 0.8)) && !item.allowLarge).length;
+  const screenshotImages = (analysis.images || []).filter(item => !item.direct).length;
+  const directImages = (analysis.images || []).filter(item => item.direct).length;
+  return {
+    snapshotCoverage: round3(coverage),
+    maxSnapshotCoverage: round3(maxCoverage),
+    largeSnapshots,
+    snapshotModules: snapshots.length,
+    bypassedSnapshots: (analysis.bypassedSnapshots || []).length,
+    directImages,
+    screenshotImages,
+  };
+}
+
+function nativeSafetyFindings(slideNo, analysis, opts) {
+  const warnings = [];
+  const issues = [];
+  const stats = rasterStatsForAnalysis(analysis);
+  const textLift = analysis.totalVisibleChars > 0
+    ? Math.min(1, analysis.editableChars / analysis.totalVisibleChars)
+    : 1;
+
+  const largeSnapshots = (analysis.snapshots || []).filter(item =>
+    (item.large || (Number.isFinite(item.areaRatio) && item.areaRatio >= 0.8)) && !item.allowLarge
+  );
+  if (largeSnapshots.length > 0) {
+    issues.push(
+      `Slide ${slideNo}: ${largeSnapshots.length} snapshot module(s) cover >=80% of the slide. Add data-ppt-allow-large-snapshot/--allow-large-snapshots only for intentional raster modules.`
+    );
+  }
+  if (opts.autoSnapshots) {
+    warnings.push(`Slide ${slideNo}: --auto-snapshots is enabled; unmarked visuals may become pictures.`);
+  }
+  if (stats.snapshotModules >= 3 && (analysis.shapes || []).length === 0) {
+    warnings.push(`Slide ${slideNo}: ${stats.snapshotModules} snapshot modules but 0 native shapes; check card/panel/divider markup.`);
+  }
+  if (opts.editableText && analysis.totalVisibleChars >= 20 && textLift < 0.85) {
+    warnings.push(`Slide ${slideNo}: text lift is ${round3(textLift)}, below 0.85; text may be trapped in raster/SVG/canvas content.`);
+  }
+  return { issues, warnings, stats };
 }
 
 function escapeXml(value) {
@@ -1645,6 +2573,10 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
   const sr = analysis.slideRect;
   const colors = {
     "editable-text": "#16a34a",
+    "native-shape": "#0891b2",
+    "native-image": "#0d9488",
+    "native-icon": "#65a30d",
+    "svg-fallback-image": "#ca8a04",
     snapshot: "#ea580c",
     background: "#2563eb",
     "native-table": "#7c3aed",
@@ -1652,6 +2584,10 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
   };
   const legend = [
     ["editable-text", "editable text"],
+    ["native-shape", "native shape"],
+    ["native-image", "native image"],
+    ["native-icon", "native icon"],
+    ["svg-fallback-image", "svg fallback"],
     ["snapshot", "snapshot module"],
     ["background", "background"],
     ["native-table", "native table"],
@@ -1673,6 +2609,9 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
   };
   analysis.backgrounds.forEach(el => pushBox(el.rect, "background", el.source));
   analysis.snapshots.forEach(el => pushBox(el.rect, "snapshot", el.source));
+  (analysis.shapes || []).forEach(el => pushBox(el.rect, "native-shape", el.source));
+  (analysis.images || []).forEach(el => pushBox(el.rect, "native-image", el.source));
+  (analysis.icons || []).forEach(el => pushBox(el.rect, el.fallback ? "svg-fallback-image" : "native-icon", el.source));
   analysis.tables.forEach(el => pushBox(el.rect, "native-table", el.source));
   analysis.texts.forEach(el => pushBox(el.rect, "editable-text", el.source));
   analysis.skipped.forEach(el => pushBox(el.rect, "skipped", el.source));
@@ -1731,11 +2670,24 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
   return overlayPath;
 }
 
+async function loadRenderedHtml(page, input, opts) {
+  await page.goto(input.url, { waitUntil: opts.waitUntil, timeout: 60000 });
+  await page.evaluate(() => {
+    if (document.fonts && document.fonts.ready) return document.fonts.ready.then(() => true);
+    return true;
+  });
+  const imagesReady = await waitForPageAssets(page, opts.imageDecodeTimeoutMs);
+  if (!imagesReady) {
+    console.warn(`Warning: image decode wait timed out after ${opts.imageDecodeTimeoutMs}ms for ${input.label}; continuing with loaded assets.`);
+  }
+  if (opts.settleMs > 0) await page.waitForTimeout(opts.settleMs);
+}
+
 async function convert(providedOpts = null) {
   const opts = normalizeConvertOptions(providedOpts);
   const { chromium } = requirePlaywright();
   const outputPath = resolveUserPath(opts.out);
-  const inputUrl = inputToUrl(opts.html);
+  const inputs = htmlInputsForOptions(opts);
   await applyTemplateSlideSize(opts.templatePptx);
   ensureDir(outputPath);
   const assetsDir = tempDirFor(outputPath);
@@ -1750,9 +2702,19 @@ async function convert(providedOpts = null) {
   const summary = {
     slideCount: 0,
     moduleCount: 0,
+    shapeCount: 0,
+    imageCount: 0,
+    iconCount: 0,
+    iconFallbackCount: 0,
     tableCount: 0,
     textCount: 0,
     placeholderCount: 0,
+    bypassedSnapshotCount: 0,
+    largeSnapshotCount: 0,
+    maxSnapshotCoverage: 0,
+    directImageCount: 0,
+    screenshotImageCount: 0,
+    nativeSafetyWarnings: [],
     editableText: opts.editableText,
     nativeTables: opts.nativeTables,
     fontCount: 0,
@@ -1769,7 +2731,11 @@ async function convert(providedOpts = null) {
   let totalBakedChars = 0;
 
   console.log("HTML to PPTX converter");
-  console.log(`Input:  ${inputUrl}`);
+  if (opts.slidesDir) {
+    console.log(`Input:  ${resolveUserPath(opts.slidesDir)} (${inputs.length} HTML slide files)`);
+  } else {
+    console.log(`Input:  ${inputs[0].url}`);
+  }
   console.log(`Output: ${outputPath}`);
   console.log(`Canvas: ${SLIDE_W_IN.toFixed(3)} x ${SLIDE_H_IN.toFixed(3)} in`);
 
@@ -1780,19 +2746,9 @@ async function convert(providedOpts = null) {
       viewport: { width: opts.width, height: opts.height },
       // 1.5× 已足够投影/屏幕(~144ppi @ 10in)；2× 会产生 300+ppi 的整页截图，
       // 是"复制元素到其他 PPTX 后文件暴涨"的主要元凶。
-      deviceScaleFactor: 1.5,
+      deviceScaleFactor: opts.screenshotScale,
     });
     await page.emulateMedia({ media: "screen" });
-    await page.goto(inputUrl, { waitUntil: "networkidle", timeout: 60000 });
-    await page.evaluate(() => {
-      if (document.fonts && document.fonts.ready) return document.fonts.ready.then(() => true);
-      return true;
-    });
-    if (opts.settleMs > 0) await page.waitForTimeout(opts.settleMs);
-
-    const slideCount = await markSlides(page, opts.slideSelector);
-    summary.slideCount = slideCount;
-    console.log(`Slides: ${slideCount}`);
 
     const pres = new pptxgen();
     ensureStandardWideLayout(pres);
@@ -1806,7 +2762,14 @@ async function convert(providedOpts = null) {
       lang: "zh-CN",
     };
 
-    for (let i = 0; i < slideCount; i++) {
+    let nextSlideIndex = 0;
+    for (const input of inputs) {
+      await loadRenderedHtml(page, input, opts);
+      const inputSlideCount = await markSlides(page, opts.slideSelector, nextSlideIndex);
+      console.log(`Slides from ${input.label}: ${inputSlideCount}`);
+      const endSlideIndex = nextSlideIndex + inputSlideCount;
+
+    for (let i = nextSlideIndex; i < endSlideIndex; i++) {
       const analysis = await analyzeSlide(page, i, opts);
       if (opts.strictAuthoring && analysis.strictErrors.length > 0) {
         throw new Error(
@@ -1814,12 +2777,29 @@ async function convert(providedOpts = null) {
           analysis.strictErrors.map((error, idx) => `  ${idx + 1}. ${error}`).join("\n")
         );
       }
+      const safety = nativeSafetyFindings(i + 1, analysis, opts);
+      if (opts.nativeSafety && safety.issues.length > 0) {
+        throw new Error(
+          "Native-object safety failed:\n" +
+          safety.issues.map((issue, idx) => `  ${idx + 1}. ${issue}`).join("\n")
+        );
+      }
+      summary.largeSnapshotCount += safety.stats.largeSnapshots;
+      summary.maxSnapshotCoverage = Math.max(summary.maxSnapshotCoverage, safety.stats.maxSnapshotCoverage);
+      summary.bypassedSnapshotCount += safety.stats.bypassedSnapshots;
+      summary.directImageCount += safety.stats.directImages;
+      summary.screenshotImageCount += safety.stats.screenshotImages;
+      if (safety.warnings.length > 0) summary.nativeSafetyWarnings.push(...safety.warnings);
       if (opts.debugOverlay) {
         await renderDebugOverlay(page, i, analysis, diagnosticsDir);
       }
       const fontStats = collectFontStats(analysis, opts);
       const images = await captureSlideImages(page, i, analysis, assetsDir, opts);
       summary.moduleCount += images.modules.length;
+      summary.shapeCount += (analysis.shapes || []).length;
+      summary.imageCount += images.pictures.length;
+      summary.iconCount += (analysis.icons || []).filter(item => !item.fallback).length;
+      summary.iconFallbackCount += images.iconFallbacks.length;
       summary.tableCount += analysis.tables.length;
       summary.textCount += analysis.texts.length;
       summary.placeholderCount += analysis.placeholders.length;
@@ -1873,15 +2853,31 @@ async function convert(providedOpts = null) {
         });
       });
 
-      images.modules.forEach(module => {
-        const rect = toPptRect(module.rect, analysis.slideRect);
-        pptSlide.addImage({
-          path: module.path,
-          x: rect.x,
-          y: rect.y,
-          w: rect.w,
-          h: rect.h,
-        });
+      const orderedVisuals = [
+        ...(analysis.shapes || []).map(item => ({ type: "shape", order: item.order, item })),
+        ...(analysis.icons || []).filter(item => !item.fallback).map(item => ({ type: "icon", order: item.order, item })),
+        ...images.pictures.map(item => ({ type: "picture", order: item.order, item })),
+        ...images.iconFallbacks.map(item => ({ type: "picture", order: item.order, item })),
+        ...images.modules.map(item => ({ type: "snapshot", order: item.order, item })),
+      ].sort((a, b) => (a.order || 0) - (b.order || 0));
+
+      orderedVisuals.forEach(visual => {
+        if (visual.type === "shape") {
+          addNativeShape(pptSlide, pres, visual.item, analysis.slideRect);
+        } else if (visual.type === "icon") {
+          addNativeIcon(pptSlide, pres, visual.item, analysis.slideRect);
+        } else if (visual.type === "picture") {
+          addNativePicture(pptSlide, visual.item, analysis.slideRect);
+        } else {
+          const rect = toPptRect(visual.item.rect, analysis.slideRect);
+          pptSlide.addImage({
+            path: visual.item.path,
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+          });
+        }
       });
 
       if (opts.nativeTables) {
@@ -1893,8 +2889,9 @@ async function convert(providedOpts = null) {
       }
 
       console.log(
-        `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} modules=${images.modules.length} tables=${analysis.tables.length} text=${analysis.texts.length} placeholders=${analysis.placeholders.length}`
+        `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} shapes=${(analysis.shapes || []).length} icons=${(analysis.icons || []).filter(item => !item.fallback).length} iconFallbacks=${images.iconFallbacks.length} images=${images.pictures.length} modules=${images.modules.length} bypassed=${(analysis.bypassedSnapshots || []).length} tables=${analysis.tables.length} text=${analysis.texts.length} placeholders=${analysis.placeholders.length}`
       );
+      safety.warnings.forEach(warning => console.warn(`       warning: ${warning}`));
       if (analysis.placeholders.length > 0) {
         analysis.placeholders.forEach(placeholder => {
           const rect = toPptRect(placeholder.rect, analysis.slideRect);
@@ -1909,6 +2906,10 @@ async function convert(providedOpts = null) {
         );
       }
     }
+      nextSlideIndex = endSlideIndex;
+    }
+    summary.slideCount = nextSlideIndex;
+    console.log(`Slides: ${summary.slideCount}`);
 
     await pres.writeFile({ fileName: outputPath });
     await patchPptxTextBehavior(outputPath);
@@ -1924,16 +2925,29 @@ async function convert(providedOpts = null) {
     const elementCount = manifestSlides.reduce((n, slide) => n + slide.elements.length, 0);
     const manifest = {
       tool: "html-to-pptx",
-      source: opts.html,
+      source: opts.slidesDir || opts.html,
+      inputs: inputs.map(input => input.filePath || input.label),
       canvas: {
         sourcePx: canvasSourcePx || { width: opts.width, height: opts.height },
         pptxIn: { width: round3(SLIDE_W_IN), height: round3(SLIDE_H_IN) },
       },
       generatedAt: new Date().toISOString(),
       summary: {
-        slideCount,
+        slideCount: summary.slideCount,
         elementCount,
         byDecision,
+        nativeShapes: summary.shapeCount,
+        nativeImages: summary.imageCount,
+        nativeIcons: summary.iconCount,
+        iconFallbacks: summary.iconFallbackCount,
+        snapshotModules: summary.moduleCount,
+        bypassedSnapshots: summary.bypassedSnapshotCount,
+        largeSnapshots: summary.largeSnapshotCount,
+        maxSnapshotCoverage: round3(summary.maxSnapshotCoverage),
+        nativeTables: summary.tableCount,
+        directImages: summary.directImageCount,
+        screenshotImages: summary.screenshotImageCount,
+        nativeSafetyWarnings: summary.nativeSafetyWarnings,
         editableChars: totalEditableChars,
         bakedChars: totalBakedChars,
         skippedChars: totalExcludedChars,
