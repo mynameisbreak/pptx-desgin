@@ -48,10 +48,18 @@ function parseArgs() {
   const opts = {
     dir: "./slides",
     out: "./output/deck.pptx",
+    allowPartial: false,
   };
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--dir" && args[i + 1]) opts.dir = args[i + 1];
-    if (args[i] === "--out" && args[i + 1]) opts.out = args[i + 1];
+    if (args[i] === "--dir" && args[i + 1]) {
+      opts.dir = args[i + 1];
+      i++;
+    } else if (args[i] === "--out" && args[i + 1]) {
+      opts.out = args[i + 1];
+      i++;
+    } else if (args[i] === "--allow-partial") {
+      opts.allowPartial = true;
+    }
   }
   return opts;
 }
@@ -367,6 +375,10 @@ function compile() {
     console.warn(`⚠️  ${errorSlides.length} 个页面编译失败:`);
     errorSlides.forEach(s => console.warn(`   - ${s.file}: ${s.error}`));
     console.warn("");
+    if (!opts.allowPartial) {
+      console.error("Compile failed: output was not written because one or more slides failed. Re-run with --allow-partial only for debugging.");
+      process.exit(1);
+    }
   }
 
   // 7. 写入文件

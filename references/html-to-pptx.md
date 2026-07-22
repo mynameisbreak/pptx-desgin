@@ -125,7 +125,8 @@ pseudo-element layers.
 - Use `data-ppt-shape` or `.ppt-shape` for a simple visual wrapper that must become a native PPT shape.
 - Use normal `<table>` markup for tabular content. The converter reads rows, cells, approximate column widths,
   row heights, font styles, fills, and alignment, then outputs a native PPT table.
-- Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots. The converter logs each placeholder's PPT coordinates and writes them into the manifest so a follow-up native PPT pass can add charts or other objects at the same location.
+- Add `.placeholder` or `data-ppt-placeholder="name"` to mark chart/data insertion slots when no source data is available. The converter logs each placeholder's PPT coordinates and writes them into the manifest so a follow-up native PPT pass can add charts or other objects at the same location.
+- Add `data-ppt-chart="bar|line|pie"` plus explicit JSON in `data-ppt-chart-data` or an inner `<script type="application/json">` when the chart should become a native PPT chart. The converter does not infer data from canvas/SVG pixels.
 - Use semantic `<ul>/<ol><li>...</li></ul/ol>` for lists. Standalone `<li>` elements are exported with native PPT bullet or numbering options. Do not type manual bullet characters such as `•`, `-`, or `*`; `--strict-authoring` rejects those outside real `<li>` elements.
 - CSS `text-transform: uppercase | lowercase | capitalize` is applied to editable text overlays, including inline rich-text runs and native table text.
 - Basic rotated text is supported for `transform: rotate(...)`, CSS matrix transforms, and `writing-mode: vertical-rl | vertical-lr`; the converter maps the computed angle to the PPT text box `rotate` option. Keep rotated text blocks simple and verify alignment after export.
@@ -140,14 +141,14 @@ node scripts/html-to-pptx.js --html deck.html --out output/deck.pptx \
   --background-selector "[data-ppt-background]" \
   --template-pptx monthly-report-template.pptx \
   --width 1280 --height 720 \
-  --screenshot-scale 1.25 \
+  --screenshot-scale 1 \
   --text-width-buffer 0.35 \
   --strict-authoring
 
 # Or, for a multi-file deck:
 node scripts/html-to-pptx.js --slides-dir slides --out output/deck.pptx \
   --width 1280 --height 720 \
-  --screenshot-scale 1.25 \
+  --screenshot-scale 1 \
   --text-width-buffer 0.35 \
   --strict-authoring
 ```
@@ -156,11 +157,11 @@ Useful flags:
 
 - `--html <file>`: convert a single HTML file containing one or more slide elements.
 - `--slides-dir <dir>` / `--slides <dir>`: convert each `.html`/`.htm` file in a directory as one or more slides, sorted by filename. Use this for BGY-style `slides/01-*.html` decks; do not pass an iframe-based `index.html` overview.
-- `--wait-until <load|domcontentloaded|networkidle>`: page load gate. Default `load`; use `networkidle`
+- `--wait-until <load|domcontentloaded|networkidle>`: page load gate. Default `domcontentloaded`; use `load` or `networkidle`
   only for pages with late network-rendered content.
-- `--image-decode-timeout <ms>`: wait for `<img>` decode after load. Default `10000`.
-- `--screenshot-scale <n>`: Playwright device scale factor for screenshots. Default `1.25`; use `1`
-  for faster draft exports or `1.5` for high-fidelity raster exceptions.
+- `--image-decode-timeout <ms>`: wait for `<img>` decode after load. Default `3000`.
+- `--screenshot-scale <n>`: Playwright device scale factor for screenshots. Default `1`; use
+  `1.25` or `1.5` only for high-fidelity raster exceptions.
 - `--no-module-screenshots`: legacy full-slide visual layer. It fails unless paired with
   `--allow-full-slide-image`.
 - `--allow-full-slide-image`: permit one full-slide image layer for intentional raster exports only.
@@ -180,7 +181,7 @@ Useful flags:
 - `--keep-assets`: keep temporary screenshot PNG assets beside the output for inspection.
 - `--debug-overlay`: write per-slide color-coded diagnostic PNGs beside the output. Each element is boxed by its decision: editable text (green), native shape (cyan), native image (teal), native icon (olive), SVG fallback image (amber), snapshot module (orange), background (blue), native table (purple), skipped `data-ppt-no-edit`/`aria-hidden` (red). Use it to see exactly which DOM element became which PPT layer.
 - `--no-validate`: skip post-export PPTX validation.
-- `--strict-authoring`: fail early when HTML contains authoring patterns that do not convert cleanly, including slide overflow, unwrapped text in layout containers, visual styling directly on text tags, manual bullet symbols, `background-image` on layout divs, invalid nested `data-pptx-merge`, or empty merge containers.
+- `--strict-authoring`: fail early when HTML contains authoring patterns that do not convert cleanly, including slide overflow, unwrapped text in layout containers, visual styling directly on text tags, manual bullet symbols, gradients/filters/masks/pseudo-elements that are not explicit snapshots, complex stacking contexts, `background-image` on layout divs, unstable table grids, invalid chart data, invalid nested `data-pptx-merge`, or empty merge containers.
 
 ## Node API
 
@@ -198,7 +199,7 @@ await convert({
 });
 ```
 
-`convert()` keeps the same defaults as the CLI and returns a summary with slide, native shape, native image, snapshot module, table, text, placeholder, font, output path, file-size, `manifestPath`, `textLiftRatio`, and `diagnosticsDir` fields.
+`convert()` keeps the same defaults as the CLI and returns a summary with slide, native shape, native image, native chart, snapshot module, table, text, placeholder, font, output path, file-size, `manifestPath`, `textLiftRatio`, and `diagnosticsDir` fields.
 
 ## Performance Defaults
 
@@ -208,16 +209,17 @@ The slow path is Playwright element screenshots. Keep exports fast by reducing s
 - Leave `--fast-images` enabled; simple local/data `<img>` sources embed directly and skip element screenshots.
 - Avoid `--debug-overlay`, `--keep-assets`, `--no-fast-images`, `--auto-snapshots`, and `--wait-until networkidle`
   during normal delivery exports.
-- Use `--screenshot-scale 1` for fast draft checks and the default `1.25` for normal delivery. Increase only
-  for intentional raster modules.
+- The normal CLI defaults are tuned for speed: `domcontentloaded`, `--image-decode-timeout 3000`,
+  `--settle 0`, and `--screenshot-scale 1`. Use higher wait/scale values only for final review of
+  pages with late-loading remote assets or intentional raster modules.
 - Mark only true complex visuals as snapshots; every `snapshot` creates at least one browser screenshot.
 
 ## Decision Manifest And Editability
 
 Every conversion writes `<output>.manifest.json` beside the PPTX. It is the reproducible record of how each element was routed, and it carries the editability metric:
 
-- `summary.textLiftRatio` — fraction of visible source text that was lifted as editable PPT text (`editableChars / (totalChars - skippedChars)`). Text intentionally excluded via `data-ppt-no-edit`/`data-ppt-no-text` is removed from the denominator, so the ratio measures "of the text that should be editable, how much actually became editable". A ratio near `1.0` is good; a low ratio means text is trapped in screenshot/background layers and will not be editable in PowerPoint.
-- `summary.byDecision` — element counts per decision: `editable-text`, `native-shape`, `native-icon`, `native-image`, `svg-fallback-image`, `snapshot`, `snapshot-bypassed`, `background`, `native-table`, `skipped`.
+- `summary.textLiftRatio` — fraction of PPTX-bound visible source text that was lifted as editable PPT text (`editableChars / totalChars`). Text intentionally excluded via `data-ppt-no-edit`/`data-ppt-no-text` is removed from `totalChars`, so the ratio measures "of the text that should be editable, how much actually became editable". A ratio near `1.0` is good; a low ratio means text is trapped in screenshot/background layers and will not be editable in PowerPoint.
+- `summary.byDecision` — element counts per decision: `editable-text`, `native-shape`, `native-icon`, `native-image`, `native-chart`, `svg-fallback-image`, `snapshot`, `snapshot-bypassed`, `background`, `native-table`, `placeholder`, `skipped`.
 - `summary.maxSnapshotCoverage`, `summary.largeSnapshots`, and `summary.bypassedSnapshots` — guardrails
   for finding full-slide or mistaken screenshot markers.
 - `summary.directImages` and `summary.screenshotImages` — image performance route counts.
@@ -241,8 +243,8 @@ make image weight matter far more than the source file size suggests:
 The converter therefore keeps every explicit screenshot small by default, so copying any element can never drag a
 large image — or its leftover media — into another deck:
 
-- Capture at `deviceScaleFactor: 1.5` (~144ppi on the default 13.333in canvas) — enough for screens and
-  projectors, far below the 300+ppi a 2× capture produced.
+- Default capture uses `deviceScaleFactor: 1` for speed and acceptable screen/projector fidelity. Use
+  `1.25` or `1.5` only for intentional raster modules that need extra fidelity, and avoid 2× captures.
 - Background/full-slide layers are flattened onto the slide background color and re-encoded as JPEG
   (quality 85). They never need transparency, so PNG→JPEG cuts them roughly 8× with no visible loss.
 - Module layers keep PNG transparency (they overlay other layers) but are recompressed and capped at a
@@ -294,7 +296,7 @@ real deck unnoticed.
   a per-slide font range and warns when text exports below `10pt` or `12pt`.
 - Temporary screenshot assets are deleted by default after success or failure. Use `--keep-assets`
   when debugging visual layer alignment or a failed export.
-- Screenshot images are auto-slimmed (backgrounds → JPEG, modules → compressed PNG, 1.5× capture, 2000px
+- Screenshot images are auto-slimmed (backgrounds -> JPEG, modules -> compressed PNG, 1x default capture, 2000px
   cap) so copying any element into another deck cannot drag a huge image or its leftover media along.
   Install `sharp` to enable this (see [Image Weight And Copy-Paste Bloat](#image-weight-and-copy-paste-bloat)),
   and run `audit-pptx` to confirm no image exceeds the size/ppi thresholds.
@@ -317,7 +319,7 @@ real deck unnoticed.
 </div>
 ```
 
-- Use placeholders when a visual HTML layout reserves space for a later native chart:
+- Use placeholders when a visual HTML layout reserves space for a later native chart and the source data is not yet available:
 
 ```html
 <div class="chart-frame placeholder" id="completion-trend"></div>
@@ -325,3 +327,16 @@ real deck unnoticed.
 
 The export log prints the placeholder id and `x/y/w/h` in PPT inches.
 The sibling manifest also records each placeholder as `decision: "placeholder"` with source-px and PPT-inch coordinates, which is the stable hand-off for a later native chart insertion pass.
+
+Use native charts when source data is available:
+
+```html
+<div
+  class="chart-frame"
+  data-ppt-chart="bar"
+  data-ppt-chart-data='{"labels":["Jan","Feb","Mar"],"series":[{"name":"Completion","values":[82,91,96]}],"colors":["006D9A"]}'>
+</div>
+```
+
+Supported native chart types are `bar`, `line`, and `pie`. Complex canvas/SVG charts should either provide
+this explicit data contract or remain an intentional `data-ppt-snapshot`.

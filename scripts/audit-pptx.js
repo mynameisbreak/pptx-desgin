@@ -210,6 +210,8 @@ function readSiblingManifest(pptxPath) {
       nativeImages: Number.isFinite(summary.nativeImages) ? summary.nativeImages : (byDecision["native-image"] || 0),
       nativeIcons: Number.isFinite(summary.nativeIcons) ? summary.nativeIcons : (byDecision["native-icon"] || 0),
       iconFallbacks: Number.isFinite(summary.iconFallbacks) ? summary.iconFallbacks : (byDecision["svg-fallback-image"] || 0),
+      nativeCharts: Number.isFinite(summary.nativeCharts) ? summary.nativeCharts : (byDecision["native-chart"] || 0),
+      invalidCharts: Number.isFinite(summary.invalidCharts) ? summary.invalidCharts : (byDecision["chart-invalid"] || 0),
       snapshotModules: Number.isFinite(summary.snapshotModules) ? summary.snapshotModules : (byDecision.snapshot || 0),
       bypassedSnapshots: Number.isFinite(summary.bypassedSnapshots) ? summary.bypassedSnapshots : (byDecision["snapshot-bypassed"] || 0),
       largeSnapshots: Number.isFinite(summary.largeSnapshots) ? summary.largeSnapshots : 0,
@@ -425,6 +427,11 @@ async function audit(opts) {
       `Sibling manifest reports ${manifest.iconFallbacks} SVG icon fallback image(s); verify icons that need editability were converted to native icon shapes or replaced with simpler line SVG.`
     );
   }
+  if (manifest && Number.isFinite(manifest.invalidCharts) && manifest.invalidCharts > 0) {
+    warnings.push(
+      `Sibling manifest reports ${manifest.invalidCharts} invalid data-ppt-chart element(s); add supported chart type and local JSON data, or mark the chart as an intentional snapshot/placeholder.`
+    );
+  }
   if (manifest && Number.isFinite(manifest.largeSnapshots) && manifest.largeSnapshots > 0) {
     warnings.push(
       `Sibling manifest reports ${manifest.largeSnapshots} large snapshot module(s); add explicit allow markers only when these are intentional raster visuals.`
@@ -479,7 +486,7 @@ function printSummary(summary, strict = false) {
   if (summary.manifest && Number.isFinite(summary.manifest.textLiftRatio)) {
     console.log(`Text lift [manifest, DOM source]: ${relRound(summary.manifest.textLiftRatio)} (editable=${summary.manifest.editableChars} baked=${summary.manifest.bakedChars})`);
     console.log(
-      `Manifest routing: nativeShapes=${summary.manifest.nativeShapes} nativeIcons=${summary.manifest.nativeIcons} iconFallbacks=${summary.manifest.iconFallbacks} nativeImages=${summary.manifest.nativeImages} directImages=${summary.manifest.directImages} screenshotImages=${summary.manifest.screenshotImages} snapshots=${summary.manifest.snapshotModules} bypassed=${summary.manifest.bypassedSnapshots} maxSnapshotCoverage=${summary.manifest.maxSnapshotCoverage} nativeTables=${summary.manifest.nativeTables}`
+      `Manifest routing: nativeShapes=${summary.manifest.nativeShapes} nativeIcons=${summary.manifest.nativeIcons} iconFallbacks=${summary.manifest.iconFallbacks} nativeImages=${summary.manifest.nativeImages} directImages=${summary.manifest.directImages} screenshotImages=${summary.manifest.screenshotImages} snapshots=${summary.manifest.snapshotModules} bypassed=${summary.manifest.bypassedSnapshots} maxSnapshotCoverage=${summary.manifest.maxSnapshotCoverage} nativeTables=${summary.manifest.nativeTables} nativeCharts=${summary.manifest.nativeCharts} invalidCharts=${summary.manifest.invalidCharts}`
     );
   } else if (summary.manifest && summary.manifest.error) {
     console.log(`Text lift: manifest present but unreadable (${summary.manifest.error})`);

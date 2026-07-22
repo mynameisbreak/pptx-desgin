@@ -6,7 +6,7 @@ PPT 演示文稿设计工具集。支持从内容策划到 HTML 预览、再到�
 
 - **多种输出模式**：支持 HTML 预览、原生可编辑 PPTX、HTML-to-PPTX 高保真转换三种模式
 - **品牌设计系统**：内置完整的设计规范（色板、字体、间距、版式），确保演示文稿视觉一致
-- **HTML-to-PPTX 转换**：默认保留对象类型，普通形状/线条/表格/图片/文字/icon 转为原生 PPT 对象，只有显式标记的复杂视觉模块才截图
+- **HTML-to-PPTX 转换**：默认保留对象类型，普通形状/线条/表格/图片/文字/icon/显式数据图表转为原生 PPT 对象，只有显式标记的复杂视觉模块才截图
 - **自动化工具链**：项目初始化、编译打包、导出转换一键完成
 
 ## 输出模式
@@ -105,10 +105,10 @@ my-presentation/
 ### HTML-to-PPTX 转换要点
 
 - 普通 CSS 卡片、面板、圆角矩形、圆形、分割线、基础阴影、边框和填充默认转为原生 PPT 形状
-- HTML `<table>` 默认转为原生 PPT 表格，`<img>` 默认转为 PPT 图片对象，DOM 文本默认转为可编辑文本框
+- HTML `<table>` 默认转为原生 PPT 表格，`<img>` 默认转为 PPT 图片对象，`data-ppt-chart` 显式 JSON 图表默认转为原生 PPT 图表，DOM 文本默认转为可编辑文本框
 - 简单线性 inline SVG icon 默认转为原生 PPT icon 形状；复杂 SVG/filter/mask/canvas 才作为截图例外
 - `data-ppt-component`、`data-ppt-module`、`data-ppt-snapshot` 只用于明确接受不可编辑的复杂视觉模块，不要加在普通卡片或图形上
-- 转换会写出 sibling manifest，可用 `audit-pptx --strict` 检查 text lift、截图覆盖率、icon fallback 和大图风险
+- 转换会写出 sibling manifest，可用 `audit-pptx --strict` 检查 text lift、截图覆盖率、icon fallback、native chart 和大图风险
 
 ## 内容设计原则
 

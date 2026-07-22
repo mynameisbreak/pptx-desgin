@@ -25,6 +25,7 @@ const fs = require("fs");
 const path = require("path");
 const { fileURLToPath, pathToFileURL } = require("url");
 const pptxgen = require("pptxgenjs");
+const { scanHtmlFile } = require("./pptx-authoring-rules");
 
 // sharp 用于截图瘦身(可选依赖)：缺失时 optimizeScreenshot 原样返回路径，不影响生成。
 let sharp = null;
@@ -94,9 +95,9 @@ Options:
   --text-selector <css>       Editable text selector.
   --width <px>                Browser viewport width. Default: 1280
   --height <px>               Browser viewport height. Default: 720
-  --wait-until <event>        Page load event: load, domcontentloaded, or networkidle. Default: load
-  --image-decode-timeout <ms> Wait for <img> decode after load. Default: 10000
-  --settle <ms>               Extra wait after assets settle. Default: 100
+  --wait-until <event>        Page load event: load, domcontentloaded, or networkidle. Default: domcontentloaded
+  --image-decode-timeout <ms> Wait for <img> decode after load. Default: 3000
+  --settle <ms>               Extra wait after assets settle. Default: 0
   --browser-channel <name>    Playwright channel, e.g. chrome or msedge.
   --template-pptx <path>      Match output slide size to an existing PPTX.
   --title <title>             PPTX document title.
@@ -105,7 +106,7 @@ Options:
   --text-width-buffer <ratio> Expand editable text boxes horizontally. Default: 0.35
   --text-x-nudge <px>         Shift editable text horizontally in source pixels. Default: 0
   --text-y-nudge <px>         Shift editable text vertically in source pixels. Default: 0
-  --screenshot-scale <n>      Screenshot device scale factor. Default: 1.25
+  --screenshot-scale <n>      Screenshot device scale factor. Default: 1
   --no-module-screenshots     Legacy full-slide visual layer. Requires --allow-full-slide-image.
   --allow-full-slide-image    Allow --no-module-screenshots to create one full-slide image.
   --allow-large-snapshots     Allow explicit snapshot modules that cover most of a slide.
@@ -246,9 +247,9 @@ function defaultOptions() {
     textSelector: DEFAULT_TEXT_SELECTOR,
     width: 1280,
     height: 720,
-    waitUntil: "load",
-    imageDecodeTimeoutMs: 10000,
-    settleMs: 100,
+    waitUntil: "domcontentloaded",
+    imageDecodeTimeoutMs: 3000,
+    settleMs: 0,
     browserChannel: "",
     templatePptx: "",
     title: "",
@@ -257,7 +258,7 @@ function defaultOptions() {
     textWidthBuffer: 0.35,
     textXNudge: 0,
     textYNudge: 0,
-    screenshotScale: 1.25,
+    screenshotScale: 1,
     moduleScreenshots: true,
     allowFullSlideImage: false,
     allowLargeSnapshots: false,
@@ -284,16 +285,16 @@ function validateOptions(opts, printUsage = false) {
   }
   if (!Number.isFinite(opts.width) || opts.width <= 0) opts.width = 1280;
   if (!Number.isFinite(opts.height) || opts.height <= 0) opts.height = 720;
-  opts.waitUntil = String(opts.waitUntil || "load").trim().toLowerCase();
+  opts.waitUntil = String(opts.waitUntil || "domcontentloaded").trim().toLowerCase();
   if (!["load", "domcontentloaded", "networkidle"].includes(opts.waitUntil)) opts.waitUntil = "load";
-  if (!Number.isFinite(opts.imageDecodeTimeoutMs) || opts.imageDecodeTimeoutMs < 0) opts.imageDecodeTimeoutMs = 10000;
-  if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 100;
+  if (!Number.isFinite(opts.imageDecodeTimeoutMs) || opts.imageDecodeTimeoutMs < 0) opts.imageDecodeTimeoutMs = 3000;
+  if (!Number.isFinite(opts.settleMs) || opts.settleMs < 0) opts.settleMs = 0;
   if (!Number.isFinite(opts.fontScale) || opts.fontScale <= 0) opts.fontScale = 1;
   opts.forceFontFace = String(opts.forceFontFace || "").trim();
   if (!Number.isFinite(opts.textWidthBuffer) || opts.textWidthBuffer < 0) opts.textWidthBuffer = 0.35;
   if (!Number.isFinite(opts.textXNudge)) opts.textXNudge = 0;
   if (!Number.isFinite(opts.textYNudge)) opts.textYNudge = 0;
-  if (!Number.isFinite(opts.screenshotScale) || opts.screenshotScale <= 0) opts.screenshotScale = 1.25;
+  if (!Number.isFinite(opts.screenshotScale) || opts.screenshotScale <= 0) opts.screenshotScale = 1;
   opts.screenshotScale = clamp(opts.screenshotScale, 1, 2);
   if (opts.moduleScreenshots === false && !opts.allowFullSlideImage) {
     throw new Error("--no-module-screenshots would create one full-slide image. Add --allow-full-slide-image only when this raster layer is intentional.");
@@ -331,9 +332,24 @@ function inputToUrl(input) {
   return pathToFileURL(resolved).href;
 }
 
+function localHtmlPath(input) {
+  if (!input) return "";
+  if (/^https?:\/\//i.test(input)) return "";
+  if (/^file:\/\//i.test(input)) {
+    try {
+      const filePath = fileURLToPath(input);
+      return fs.existsSync(filePath) ? filePath : "";
+    } catch (_) {
+      return "";
+    }
+  }
+  const resolved = resolveUserPath(input);
+  return fs.existsSync(resolved) ? resolved : "";
+}
+
 function htmlInputsForOptions(opts) {
   if (!opts.slidesDir) {
-    return [{ label: opts.html, url: inputToUrl(opts.html) }];
+    return [{ label: opts.html, url: inputToUrl(opts.html), filePath: localHtmlPath(opts.html) }];
   }
   const slidesDir = resolveUserPath(opts.slidesDir);
   if (!fs.existsSync(slidesDir) || !fs.statSync(slidesDir).isDirectory()) {
@@ -349,6 +365,23 @@ function htmlInputsForOptions(opts) {
     const filePath = path.join(slidesDir, name);
     return { label: name, url: pathToFileURL(filePath).href, filePath };
   });
+}
+
+function runStaticAuthoringChecks(inputs) {
+  const results = inputs
+    .filter(input => input.filePath)
+    .map(input => scanHtmlFile(input.filePath));
+  const errors = [];
+  results.forEach(result => {
+    result.errors.forEach(message => errors.push(`${result.file}: ${message}`));
+    result.warnings.forEach(message => errors.push(`${result.file}: ${message}`));
+  });
+  if (errors.length > 0) {
+    throw new Error(
+      "Strict static authoring validation failed:\n" +
+      errors.map(message => `- ${message}`).join("\n")
+    );
+  }
 }
 
 function imageInputFromSource(src) {
@@ -1398,6 +1431,100 @@ async function analyzeSlide(page, index, opts) {
       return runs.filter(run => run.text);
     }
 
+    function jsonFromChartElement(el) {
+      const raw = el.getAttribute("data-ppt-chart-data") ||
+        el.getAttribute("data-chart-data") ||
+        "";
+      if (raw) {
+        try { return JSON.parse(raw); } catch (_) { return null; }
+      }
+      const script = el.querySelector("script[type='application/json'], script[type='application/pptx-chart+json']");
+      if (!script) return null;
+      try { return JSON.parse(script.textContent || ""); } catch (_) { return null; }
+    }
+
+    function normalizeChartKind(value) {
+      const kind = String(value || "").trim().toLowerCase();
+      if (kind === "column" || kind === "bar") return "bar";
+      if (kind === "line") return "line";
+      if (kind === "pie") return "pie";
+      return "";
+    }
+
+    function chartPayloadFor(el) {
+      const data = jsonFromChartElement(el);
+      const kind = normalizeChartKind(
+        el.getAttribute("data-ppt-chart") ||
+        el.getAttribute("data-ppt-chart-type") ||
+        (data && data.type)
+      );
+      if (!kind) return { ok: false, reason: "missing or unsupported chart type" };
+      if (!data || typeof data !== "object") return { ok: false, reason: "missing or invalid chart JSON data" };
+
+      const labels = Array.isArray(data.labels) ? data.labels.map(item => String(item)) : [];
+      let series = [];
+      if (Array.isArray(data.series)) {
+        series = data.series;
+      } else if (Array.isArray(data.values)) {
+        series = [{ name: data.name || el.getAttribute("aria-label") || "Series 1", values: data.values }];
+      }
+      let valueIssue = "";
+      series = series.map((item, seriesIndex) => {
+        const rawValues = Array.isArray(item && item.values) ? item.values : [];
+        const values = rawValues.map(value => Number(value));
+        const badValueIndex = values.findIndex(value => !Number.isFinite(value));
+        if (badValueIndex >= 0 && !valueIssue) {
+          valueIssue = `chart series ${seriesIndex + 1} has a non-numeric value at index ${badValueIndex + 1}`;
+        }
+        return {
+          name: String(item && item.name ? item.name : `Series ${seriesIndex + 1}`),
+          labels: Array.isArray(item && item.labels) ? item.labels.map(label => String(label)) : labels,
+          values,
+        };
+      }).filter(item => item.values.length > 0);
+
+      if (valueIssue) return { ok: false, reason: valueIssue };
+      if (series.length === 0) return { ok: false, reason: "chart data has no numeric series values" };
+      if (kind === "pie" && series.length > 1) series = [series[0]];
+      const firstMismatched = series.findIndex(item => item.labels.length !== item.values.length);
+      if (firstMismatched >= 0) {
+        return {
+          ok: false,
+          reason: `chart series ${firstMismatched + 1} labels length (${series[firstMismatched].labels.length}) does not match values length (${series[firstMismatched].values.length})`,
+        };
+      }
+      if ((kind === "bar" || kind === "line") && !series.every(item => item.labels.length > 0)) {
+        return { ok: false, reason: "bar/line chart data must include labels for every value" };
+      }
+      if (kind === "pie" && !series[0].labels.length) {
+        return { ok: false, reason: "pie chart data must include labels for every value" };
+      }
+
+      return {
+        ok: true,
+        kind,
+        title: String(data.title || el.getAttribute("data-ppt-chart-title") || ""),
+        showLegend: data.showLegend !== false,
+        showValue: Boolean(data.showValue),
+        labels,
+        colors: Array.isArray(data.colors) ? data.colors.map(item => String(item).replace(/^#/, "")) : [],
+        series,
+      };
+    }
+
+    function chartInfo(el, chartIndex) {
+      const payload = chartPayloadFor(el);
+      return {
+        index: chartIndex,
+        source: descriptorFor(el),
+        locator: `data-pptx-chart-index="${index}-${chartIndex}"`,
+        rect: rectFor(el),
+        order: domOrder(el),
+        ...layerInfo(el),
+        ...payload,
+      };
+    }
+
     function strictErrorsFor(slideEl, slideBox) {
       if (!strictAuthoring) return [];
       const errors = [];
@@ -1443,15 +1570,31 @@ async function analyzeSlide(page, index, opts) {
         }
       });
 
+      Array.from(slideEl.querySelectorAll("table")).forEach((tableEl, tableIndex) => {
+        if (!visible(tableEl)) return;
+        const rows = Array.from(tableEl.rows).filter(row => visible(row));
+        const columnCounts = rows.map(row => Array.from(row.cells)
+          .reduce((sum, cell) => sum + Math.max(1, cell.colSpan || 1), 0));
+        const nonZeroCounts = columnCounts.filter(count => count > 0);
+        const maxColumns = Math.max(0, ...nonZeroCounts);
+        const minColumns = Math.min(...nonZeroCounts);
+        const hasRowSpan = rows.some(row => Array.from(row.cells)
+          .some(cell => Math.max(1, cell.rowSpan || 1) > 1));
+        if (hasRowSpan) {
+          errors.push(`table ${tableIndex + 1} uses rowspan; use a simpler semantic table or --visual-tables for strict/final export.`);
+        }
+        if (nonZeroCounts.length > 1 && maxColumns !== minColumns) {
+          errors.push(`table ${tableIndex + 1} has inconsistent effective column counts (${nonZeroCounts.join(", ")}); normalize the table grid or use --visual-tables.`);
+        }
+      });
+
       return errors;
     }
 
     function tableInfo(tableEl, tableIndex) {
       tableEl.setAttribute("data-pptx-native-table", `${index}-${tableIndex}`);
       const rows = Array.from(tableEl.rows).filter(row => visible(row));
-      const firstRowCells = rows[0] ? Array.from(rows[0].cells) : [];
       const tableRect = rectFor(tableEl);
-      const colWidths = firstRowCells.map(cell => rectFor(cell).width);
       const rowHeights = rows.map(row => rectFor(row).height);
 
       function dominantTextElement(cell) {
@@ -1462,6 +1605,57 @@ async function analyzeSlide(page, index, opts) {
         return candidates.find(el => textValue(el) === cellText) || null;
       }
 
+      const colWidths = [];
+      const occupancy = [];
+      const rowInfos = rows.map((row, rowIndex) => {
+        occupancy[rowIndex] = occupancy[rowIndex] || [];
+        let colIndex = 0;
+        const cells = Array.from(row.cells).map(cell => {
+          while (occupancy[rowIndex][colIndex]) colIndex += 1;
+          const colSpan = Math.max(1, cell.colSpan || 1);
+          const rowSpan = Math.max(1, cell.rowSpan || 1);
+          const rect = rectFor(cell);
+          const widthPerCol = rect.width > 0 ? rect.width / colSpan : 0;
+          for (let c = 0; c < colSpan; c++) {
+            const targetCol = colIndex + c;
+            colWidths[targetCol] = Math.max(colWidths[targetCol] || 0, widthPerCol);
+          }
+          for (let r = 0; r < rowSpan; r++) {
+            const targetRow = rowIndex + r;
+            occupancy[targetRow] = occupancy[targetRow] || [];
+            for (let c = 0; c < colSpan; c++) {
+              occupancy[targetRow][colIndex + c] = true;
+            }
+          }
+          const textSource = dominantTextElement(cell) || cell;
+          const info = {
+            text: applyTextTransform(textValue(cell), styleFor(textSource).textTransform),
+            rect,
+            isHeader: cell.tagName.toUpperCase() === "TH",
+            colSpan,
+            rowSpan,
+            gridCol: colIndex,
+            style: styleFor(cell),
+            textStyle: styleFor(textSource),
+          };
+          colIndex += colSpan;
+          return info;
+        });
+        return { cells, gridColumnCount: Math.max(colIndex, occupancy[rowIndex].length) };
+      });
+
+      const gridColumnCount = Math.max(
+        colWidths.length,
+        ...rowInfos.map(row => row.gridColumnCount),
+        0
+      );
+      if (gridColumnCount > 0) {
+        const fallback = tableRect.width / gridColumnCount;
+        for (let i = 0; i < gridColumnCount; i++) {
+          if (!Number.isFinite(colWidths[i]) || colWidths[i] <= 0) colWidths[i] = fallback;
+        }
+      }
+
       return {
         index: tableIndex,
         source: descriptorFor(tableEl),
@@ -1470,17 +1664,9 @@ async function analyzeSlide(page, index, opts) {
         ...layerInfo(tableEl),
         colWidths,
         rowHeights,
-        rows: rows.map(row => ({
-          cells: Array.from(row.cells).map(cell => ({
-            text: applyTextTransform(textValue(cell), styleFor(dominantTextElement(cell) || cell).textTransform),
-            rect: rectFor(cell),
-            isHeader: cell.tagName.toUpperCase() === "TH",
-            colSpan: cell.colSpan || 1,
-            rowSpan: cell.rowSpan || 1,
-            style: styleFor(cell),
-            textStyle: styleFor(dominantTextElement(cell) || cell),
-          })),
-        })),
+        gridColumnCount,
+        hasMergedCells: rowInfos.some(row => row.cells.some(cell => cell.colSpan > 1 || cell.rowSpan > 1)),
+        rows: rowInfos,
       };
     }
 
@@ -1518,16 +1704,32 @@ async function analyzeSlide(page, index, opts) {
     const slideRect = rectFor(slide);
     const slideStyle = window.getComputedStyle(slide);
     const slideBackgroundColor = solidColor(slideStyle.backgroundColor);
-    const strictErrors = strictErrorsFor(slide, slideRect);
+    let strictErrors = strictErrorsFor(slide, slideRect);
     const tables = nativeTables
       ? Array.from(slide.querySelectorAll("table")).filter(el => visible(el)).map(tableInfo)
       : [];
     const placeholders = Array.from(slide.querySelectorAll(".placeholder, [data-ppt-placeholder]"))
       .filter(el => visible(el))
+      .filter(el => !el.hasAttribute("data-ppt-chart"))
       .map((el, placeholderIndex) => ({
         id: el.id || el.getAttribute("data-ppt-placeholder") || `placeholder-${placeholderIndex + 1}`,
         rect: rectFor(el),
       }));
+
+    const chartEls = Array.from(slide.querySelectorAll("[data-ppt-chart]"))
+      .filter(el => visible(el) && el !== slide)
+      .filter(el => !el.closest("[data-ppt-no-chart], [aria-hidden='true']"));
+    chartEls.forEach((el, chartIndex) => {
+      el.setAttribute("data-pptx-chart-index", `${index}-${chartIndex}`);
+    });
+    const charts = chartEls.map(chartInfo);
+    const validChartEls = chartEls.filter((_, chartIndex) => charts[chartIndex] && charts[chartIndex].ok !== false);
+    const invalidCharts = charts.filter(chart => chart && chart.ok === false);
+    if (invalidCharts.length > 0) {
+      strictErrors = strictErrors.concat(invalidCharts.map(chart =>
+        `${chart.source} has data-ppt-chart but cannot be converted to a native chart: ${chart.reason || "invalid chart data"}.`
+      ));
+    }
 
     let backgroundEls = [];
     if (moduleScreenshots && backgroundSelector) {
@@ -1568,7 +1770,7 @@ async function analyzeSlide(page, index, opts) {
       el.setAttribute("data-pptx-shot-index", `${index}-${shotIndex}`);
     });
 
-    const capturedRoots = [...backgroundEls, ...snapshotEls];
+    const capturedRoots = [...backgroundEls, ...snapshotEls, ...validChartEls];
     const isInCapturedRoot = el => capturedRoots.some(root => root === el || root.contains(el));
 
     const shapeSelectorCandidates = shapeSelector ? Array.from(slide.querySelectorAll(shapeSelector)) : [];
@@ -1618,6 +1820,7 @@ async function analyzeSlide(page, index, opts) {
         .filter(isLeafTextDiv);
       const all = Array.from(new Set([...semantic, ...leafContainers]))
         .filter(el => visible(el) && hasText(el) && !textExcluded(el))
+        .filter(el => !validChartEls.some(chartEl => chartEl === el || chartEl.contains(el)))
         .filter(el => !mergeEls.some(mergeEl => mergeEl !== el && mergeEl.contains(el)));
 
       textEls = Array.from(new Set([...mergeEls, ...all]))
@@ -1709,6 +1912,7 @@ async function analyzeSlide(page, index, opts) {
       images: imageEls.map(nativeImageInfo),
       icons: iconEls.map(nativeIconInfo),
       tables,
+      charts,
       texts,
       placeholders,
       skipped,
@@ -2237,6 +2441,51 @@ function addNativePicture(slide, item, slideRect) {
   slide.addImage(imageOptions);
 }
 
+function chartTypeFor(pres, kind) {
+  const type = String(kind || "").toLowerCase();
+  if (pres.ChartType && pres.ChartType[type]) return pres.ChartType[type];
+  return type;
+}
+
+function addNativeChart(slide, pres, item, slideRect, opts) {
+  if (!item || item.ok === false) return;
+  const rect = toPptRect(item.rect, slideRect);
+  if (!pptRectIsUsable(rect)) return;
+  const chartType = chartTypeFor(pres, item.kind);
+  if (!chartType) return;
+  const labels = Array.isArray(item.labels) ? item.labels : [];
+  const data = (Array.isArray(item.series) ? item.series : [])
+    .map((series, index) => ({
+      name: series.name || `Series ${index + 1}`,
+      labels: Array.isArray(series.labels) && series.labels.length > 0 ? series.labels : labels,
+      values: Array.isArray(series.values) ? series.values : [],
+    }))
+    .filter(series => series.values.length > 0);
+  if (data.length === 0) return;
+  const fontFace = opts.forceFontFace || "Microsoft YaHei";
+  const chartOptions = {
+    x: rect.x,
+    y: rect.y,
+    w: rect.w,
+    h: rect.h,
+    showTitle: Boolean(item.title),
+    title: item.title || "",
+    showLegend: item.showLegend !== false,
+    showValue: Boolean(item.showValue),
+    chartColors: Array.isArray(item.colors) && item.colors.length > 0 ? item.colors : undefined,
+    catAxisLabelFontFace: fontFace,
+    valAxisLabelFontFace: fontFace,
+    catAxisLabelFontSize: 9,
+    valAxisLabelFontSize: 9,
+    valAxisLineColor: "D9E2EC",
+    catAxisLineColor: "D9E2EC",
+    valGridLine: { color: "E5E7EB", size: 0.5 },
+    showLabel: item.kind === "pie",
+    showPercent: item.kind === "pie",
+  };
+  slide.addChart(chartType, data, chartOptions);
+}
+
 function textOptionStyle(style, slideRect, opts) {
   const fontSize = clamp(textFontSizePt(style, slideRect, opts.fontScale), 4, 96);
   const weight = String(style.fontWeight || "");
@@ -2641,6 +2890,16 @@ function buildSlideManifest(slideNo, analysis) {
     layer: layer(table),
     rect: srcRect(table.rect), pptRect: pptRect(table.rect),
     rows: table.rows.length,
+    columns: table.gridColumnCount || table.colWidths.length,
+    mergedCells: Boolean(table.hasMergedCells),
+  }));
+  (analysis.charts || []).forEach(chart => elements.push({
+    kind: "chart", decision: chart.ok === false ? "chart-invalid" : "native-chart",
+    source: chart.source, locator: chart.locator, reason: chart.ok === false ? chart.reason : "data-ppt-chart",
+    layer: layer(chart),
+    type: chart.kind || "",
+    series: Array.isArray(chart.series) ? chart.series.length : 0,
+    rect: srcRect(chart.rect), pptRect: pptRect(chart.rect),
   }));
   analysis.placeholders.forEach(item => elements.push({
     kind: "placeholder", decision: "placeholder",
@@ -2740,6 +2999,8 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
     snapshot: "#ea580c",
     background: "#2563eb",
     "native-table": "#7c3aed",
+    "native-chart": "#db2777",
+    "chart-invalid": "#991b1b",
     skipped: "#dc2626",
   };
   const legend = [
@@ -2751,6 +3012,8 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
     ["snapshot", "snapshot module"],
     ["background", "background"],
     ["native-table", "native table"],
+    ["native-chart", "native chart"],
+    ["chart-invalid", "invalid chart"],
     ["skipped", "skipped (no-edit)"],
   ];
 
@@ -2773,6 +3036,7 @@ async function renderDebugOverlay(page, slideIndex, analysis, diagnosticsDir) {
   (analysis.images || []).forEach(el => pushBox(el.rect, "native-image", el.source));
   (analysis.icons || []).forEach(el => pushBox(el.rect, el.fallback ? "svg-fallback-image" : "native-icon", el.source));
   analysis.tables.forEach(el => pushBox(el.rect, "native-table", el.source));
+  (analysis.charts || []).forEach(el => pushBox(el.rect, el.ok === false ? "chart-invalid" : "native-chart", el.source));
   analysis.texts.forEach(el => pushBox(el.rect, "editable-text", el.source));
   analysis.skipped.forEach(el => pushBox(el.rect, "skipped", el.source));
 
@@ -2848,6 +3112,7 @@ async function convert(providedOpts = null) {
   const { chromium } = requirePlaywright();
   const outputPath = resolveUserPath(opts.out);
   const inputs = htmlInputsForOptions(opts);
+  if (opts.strictAuthoring) runStaticAuthoringChecks(inputs);
   await applyTemplateSlideSize(opts.templatePptx);
   ensureDir(outputPath);
   const assetsDir = tempDirFor(outputPath);
@@ -2867,6 +3132,7 @@ async function convert(providedOpts = null) {
     iconCount: 0,
     iconFallbackCount: 0,
     tableCount: 0,
+    chartCount: 0,
     textCount: 0,
     placeholderCount: 0,
     bypassedSnapshotCount: 0,
@@ -2961,6 +3227,7 @@ async function convert(providedOpts = null) {
       summary.iconCount += (analysis.icons || []).filter(item => !item.fallback).length;
       summary.iconFallbackCount += images.iconFallbacks.length;
       summary.tableCount += analysis.tables.length;
+      summary.chartCount += (analysis.charts || []).filter(item => item.ok !== false).length;
       summary.textCount += analysis.texts.length;
       summary.placeholderCount += analysis.placeholders.length;
       summary.fontCount += fontStats.count;
@@ -3020,6 +3287,7 @@ async function convert(providedOpts = null) {
         ...images.iconFallbacks.map(item => ({ type: "picture", order: item.order, item })),
         ...images.modules.map(item => ({ type: "snapshot", order: item.order, item })),
         ...(opts.nativeTables ? analysis.tables.map(item => ({ type: "table", order: item.order, item })) : []),
+        ...(analysis.charts || []).filter(item => item.ok !== false).map(item => ({ type: "chart", order: item.order, item })),
         ...(opts.editableText ? analysis.texts.map(item => ({ type: "text", order: item.order, item })) : []),
       ].sort((a, b) => {
         const zA = Number.isFinite(Number(a.item && a.item.zOrder)) ? Number(a.item.zOrder) : 0;
@@ -3036,6 +3304,8 @@ async function convert(providedOpts = null) {
           addNativePicture(pptSlide, visual.item, analysis.slideRect);
         } else if (visual.type === "table") {
           addNativeTable(pptSlide, visual.item, analysis.slideRect, opts);
+        } else if (visual.type === "chart") {
+          addNativeChart(pptSlide, pres, visual.item, analysis.slideRect, opts);
         } else if (visual.type === "text") {
           addTextOverlay(pptSlide, visual.item, analysis.slideRect, opts);
         } else {
@@ -3051,7 +3321,7 @@ async function convert(providedOpts = null) {
       });
 
       console.log(
-        `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} shapes=${(analysis.shapes || []).length} icons=${(analysis.icons || []).filter(item => !item.fallback).length} iconFallbacks=${images.iconFallbacks.length} images=${images.pictures.length} modules=${images.modules.length} bypassed=${(analysis.bypassedSnapshots || []).length} tables=${analysis.tables.length} text=${analysis.texts.length} placeholders=${analysis.placeholders.length}`
+        `  [${String(i + 1).padStart(2, "0")}] backgrounds=${images.backgrounds.length} shapes=${(analysis.shapes || []).length} icons=${(analysis.icons || []).filter(item => !item.fallback).length} iconFallbacks=${images.iconFallbacks.length} images=${images.pictures.length} modules=${images.modules.length} bypassed=${(analysis.bypassedSnapshots || []).length} tables=${analysis.tables.length} charts=${(analysis.charts || []).filter(item => item.ok !== false).length} text=${analysis.texts.length} placeholders=${analysis.placeholders.length}`
       );
       safety.warnings.forEach(warning => console.warn(`       warning: ${warning}`));
       if (analysis.placeholders.length > 0) {
@@ -3107,6 +3377,8 @@ async function convert(providedOpts = null) {
         largeSnapshots: summary.largeSnapshotCount,
         maxSnapshotCoverage: round3(summary.maxSnapshotCoverage),
         nativeTables: summary.tableCount,
+        nativeCharts: summary.chartCount,
+        invalidCharts: byDecision["chart-invalid"] || 0,
         directImages: summary.directImageCount,
         screenshotImages: summary.screenshotImageCount,
         nativeSafetyWarnings: summary.nativeSafetyWarnings,
@@ -3153,6 +3425,9 @@ async function convert(providedOpts = null) {
     }
     if (summary.placeholderCount > 0) {
       console.log(`Placeholders: ${summary.placeholderCount}`);
+    }
+    if (summary.chartCount > 0) {
+      console.log(`Native charts: ${summary.chartCount}`);
     }
     const stats = fs.statSync(outputPath);
     console.log(`Done: ${(stats.size / 1024).toFixed(1)} KB`);
